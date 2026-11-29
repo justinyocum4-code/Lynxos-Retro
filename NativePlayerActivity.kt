@@ -75,7 +75,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // 2026 nightly arm64-v8a builds from the libretro buildbot
         // (all verified 64-bit ELF before shipping); PS1 keeps its
         // core here for the (currently menu-hidden) psx path.
-        private const val CORE_VERSION = "2"
+        private const val CORE_VERSION = "3"
         private fun coreForSystem(system: String): Pair<String, String>? = when (system) {
             "nes" -> "native/fceumm_libretro_android.so" to "fceumm_libretro_android.so"
             "snes" -> "native/snes9x_libretro_android.so" to "snes9x_libretro_android.so"
@@ -795,11 +795,33 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         val out = File(dir, coreName)
         val ver = File(dir, "$coreName.version")
         val current = try { ver.readText() } catch (e: Exception) { "" }
-        if (!out.exists() || current != CORE_VERSION) {
+        // v1.6.2: verify the saved copy against the asset size.
+        // v1.6.1 trusted the version file alone, so a bad copy on
+        // the TV was reused and dlopen failed ("Can't open the
+        // core"). If the asset size is unavailable (e.g. a
+        // compressed asset makes openFd throw), fall back to the
+        // old behaviour: trust the version file, plain copy, no
+        // size check — never crash the launch over a size check.
+        val expectedSize = try { assets.openFd(coreAsset).use { it.length } } catch (e: Exception) { -1L }
+        if (out.exists() && current == CORE_VERSION &&
+            (expectedSize < 0 || out.length() == expectedSize)) {
+            return out
+        }
+        val tmp = File(dir, "$coreName.tmp")
+        try {
             assets.open(coreAsset).use { input ->
-                FileOutputStream(out).use { output -> input.copyTo(output) }
+                FileOutputStream(tmp).use { output -> input.copyTo(output) }
+            }
+            if (expectedSize >= 0 && tmp.length() != expectedSize) {
+                throw IllegalStateException("Core copy size mismatch for $coreName: got ${tmp.length()}, expected $expectedSize")
+            }
+            if (!tmp.renameTo(out)) {
+                throw IllegalStateException("Could not install core $coreName")
             }
             ver.writeText(CORE_VERSION)
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
         return out
     }
