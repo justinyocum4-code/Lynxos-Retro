@@ -16,6 +16,7 @@
   .note { color: #cccccc; font-size: 16px; }
   .error { color: #ff8080; font-size: 17px; font-weight: bold; }
   .ok { color: #7dff8a; font-size: 17px; font-weight: bold; }
+  #playerOutcomeLine { color: #F5C518; font-size: 17px; font-weight: bold; }
   button { font-family: sans-serif; font-size: 20px; min-height: 56px; padding: 12px 18px; margin: 6px 6px 6px 0; border-radius: 12px; border: 2px solid #F5C518; background: #1a1a1a; color: #ffffff; cursor: pointer; }
   button:focus, input:focus, select:focus { outline: 3px solid #F5C518; outline-offset: 2px; }
   button:active { background: #333333; }
@@ -63,6 +64,7 @@
   body.tv .game-meta { font-size: 23px; }
   body.tv .game-tag { font-size: 21px; }
   body.tv #syncStatus, body.tv .note { font-size: 23px; }
+  body.tv #playerOutcomeLine { font-size: 23px; }
   body.tv input[type="text"], body.tv input[type="email"], body.tv input[type="password"], body.tv input[type="url"], body.tv select { max-width: 900px; font-size: 26px; }
   body.tv label { font-size: 25px; }
   /* On TV the Add / Sync / Account buttons sit at the top of the library. */
@@ -100,6 +102,7 @@
     <button type="button" id="tvMenuBtn">Menu</button>
     <div role="tablist" aria-label="Game systems" id="systemTabs"></div>
     <p id="gameCount" role="status"></p>
+    <p id="playerOutcomeLine" role="status" hidden></p>
     <ul id="gameList" role="list"></ul>
     <p id="emptyState" class="note" hidden></p>
     <div class="actions">
@@ -400,6 +403,29 @@
   window.__exitPlayer = function () {
     setPlayingBridge(false);
     location.reload();
+  };
+
+  // Called by the Android app when the native player reports how a
+  // game ended: the onResume outcome (kind "failed", "stopped",
+  // "hang", ...) and the delivery probe (kind "closed"). The reason
+  // reaches the library as one gold line, spoken aloud. v1.5.2
+  // removed the old handler, so until now the reason only ever
+  // showed as a short Toast the user could miss.
+  window.handlePlayerOutcome = function (system, kind, reason) {
+    var label = system ? systemLabel(system) : '';
+    var sysPart = (label && label !== system) ? ' the ' + label + ' game' : ' the game';
+    var head;
+    if (kind === 'failed') head = 'Could not start' + sysPart + '.';
+    else if (kind === 'closed') head = 'The game closed unexpectedly.';
+    else if (kind === 'hang') head = 'The game stopped responding.';
+    else head = 'The game stopped.';
+    var text = head;
+    if (reason) text += ' ' + reason;
+    else text += ' Try it again.';
+    var line = $('playerOutcomeLine');
+    if (line) { line.textContent = text; line.hidden = false; }
+    announce(text);
+    announceUrgent(text);
   };
 
   // ---------- D-pad grid navigation (library) ----------
@@ -776,6 +802,10 @@
   // ---------- Player ----------
 
   function playGame(game) {
+    // A new launch clears the last outcome line, so a stale
+    // "Could not start" never survives a later good play (v1.6.1).
+    var outcomeLine = $('playerOutcomeLine');
+    if (outcomeLine) { outcomeLine.textContent = ''; outcomeLine.hidden = true; }
     // PlayStation and the 2D systems run on the native player (real
     // ARM code, not the browser): export the game file to the app
     // and hand it over. Nintendo DS stays on the web player below.

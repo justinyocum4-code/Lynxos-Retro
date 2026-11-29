@@ -104,6 +104,15 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private lateinit var surfaceView: SurfaceView
     private var core: LibretroCore? = null
+    // v1.6.1: one lock for the core field. Every assignment and
+    // every close goes through it, so the load thread and
+    // finishPlayer() can never open/close the same core
+    // concurrently — the JNI handle is process-global and a core
+    // left open makes every later native launch fail at open().
+    private val coreLock = Any()
+    // v1.6.1: the load thread, tracked so finishPlayer() can wait
+    // for it (bounded) before closing the core.
+    private var loadThread: Thread? = null
     private var audioTrack: AudioTrack? = null
     // Audio queue (v1.4.12): the emulation thread OFFERS batches
     // here and never blocks on the speaker; a dedicated audio
@@ -653,7 +662,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             }
         }
 
-        Thread {
+        loadThread = Thread {
             try {
                 setLoadStage("starting the player")
                 setLoadStage("copying the game core")
@@ -661,19 +670,56 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     ?: throw IllegalStateException("No native core for $gameSystem.")
                 val coreFile = ensureCoreFile(coreAsset, coreName)
                 val c = LibretroCore(coreFile.absolutePath, frontend)
-                core = c
-                setLoadStage("loading the game")
-                c.loadGame(gamePath)
-                c.setControllerPortDevice(0, Device.JOYPAD)
-                // In-game saves: restore this game's battery save
-                // (if it has one) before the first frame, the same
-                // <title>.srm pattern the N64 bridge uses.
-                loadSaveRam(c)
-                val fps = c.avInfo.timing.fps
-                val sampleRate = c.avInfo.timing.sampleRate.toInt()
-                runOnUiThread { startAudio(sampleRate) }
-                speak("Now playing $gameTitle, ${systemLabel()}. " + controlSummary())
-                startLoop(fps)
+                // v1.6.1: the player may already have finished
+                // (watchdog kill, or Back held during a slow load)
+                // while this thread was still opening the core.
+                // The assign-or-close decision is made under
+                // coreLock: a core opened after the finish is
+                // closed at once instead of being assigned to a
+                // finished Activity and left open forever.
+                var coreAbandoned = false
+                synchronized(coreLock) {
+                    if (closed.get()) {
+                        try { c.close() } catch (e: Exception) { Log.w(TAG, "core close after abandoned open failed", e) }
+                        coreAbandoned = true
+                    } else {
+                        core = c
+                    }
+                }
+                if (coreAbandoned) {
+                    Log.i(TAG, "load thread: player closed during core open, core closed at once")
+                } else {
+                    setLoadStage("loading the game")
+                    c.loadGame(gamePath)
+                    if (closed.get()) {
+                        // Same check after the load: the player may
+                        // have been told to close while loadGame
+                        // was still running. Close at once, and
+                        // only if this core is still the field's
+                        // core — finishPlayer may already have
+                        // taken and closed it after its bounded
+                        // join timed out, and it must be closed
+                        // exactly once.
+                        synchronized(coreLock) {
+                            if (core === c) {
+                                try { c.close() } catch (e: Exception) { Log.w(TAG, "core close after abandoned load failed", e) }
+                                core = null
+                            }
+                        }
+                        Log.i(TAG, "load thread: player closed during game load, core closed at once")
+                    } else {
+                        c.setControllerPortDevice(0, Device.JOYPAD)
+                        // In-game saves: restore this game's battery save
+                        // (if it has one) before the first frame, the same
+                        // <title>.srm pattern the N64 bridge uses.
+                        loadSaveRam(c)
+                        val fps = c.avInfo.timing.fps
+                        val sampleRate = c.avInfo.timing.sampleRate.toInt()
+                        runOnUiThread { startAudio(sampleRate) }
+                        speak("Now playing $gameTitle, ${systemLabel()}. " + controlSummary())
+                        startLoop(fps)
+                    }
+                }
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
                 // Speak the reason, like the N64 player does: a bare
@@ -683,7 +729,14 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 // because the player's own speech may be silent on
                 // the TV — and the Toast carries the full text, not
                 // the short version, for the same reason.
-                val reason = e.message?.takeIf { it.isNotBlank() } ?: "The game could not be started."
+                val baseReason = e.message?.takeIf { it.isNotBlank() } ?: "The game could not be started."
+                // v1.6.1: name the stage it failed at — the
+                // libretro-kmp message itself stays verbatim after
+                // the prefix, so the Toast still carries the exact
+                // failure ("Can't open the core ..." vs "The core
+                // failed to load ..."). The prefixed reason goes
+                // into both the Toast/speak and reportOutcome.
+                val reason = "While $loadStage: $baseReason"
                 reportOutcome("failed", reason, hard = true)
                 runOnUiThread {
                     Toast.makeText(this, "Could not start $gameTitle. $reason", Toast.LENGTH_LONG).show()
@@ -691,7 +744,8 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     finishPlayerDelayed()
                 }
             }
-        }.start()
+        }
+        loadThread?.start()
         mainHandler.postDelayed(startWatchdog, WATCHDOG_CHECK_MS)
     }
 
@@ -1285,6 +1339,19 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         mainHandler.removeCallbacks(exitRunnable)
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.removeCallbacks(videoCheck)
+        // v1.6.1: wait briefly for the load thread before closing
+        // the core — if it is still in the LibretroCore
+        // constructor / loadGame, the core field is still null and
+        // closing now would miss it, leaving the core open. Bounded
+        // at 2 s so a stuck load can never hang the finish, and
+        // never join the current thread. The load thread itself
+        // checks closed after opening and after loading and closes
+        // at once if set, so a load that outlives this join still
+        // cannot leak.
+        val lt = loadThread
+        if (lt != null && Thread.currentThread() !== lt) {
+            try { lt.join(2000) } catch (e: Exception) { }
+        }
         try { loopThread?.join(1000) } catch (e: Exception) { }
         // Stop the video drain before closing the core (v1.4.13):
         // the emulation thread is joined, so no new frames arrive,
@@ -1293,9 +1360,17 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         stopVideoThread()
         // In-game saves first (v1.6.0): the core's battery RAM is
         // read while the core is still alive — close() unloads it.
-        try { core?.let { saveSaveRam(it) } } catch (e: Exception) { Log.w(TAG, "save on close failed", e) }
-        try { core?.close() } catch (e: Exception) { Log.w(TAG, "core close failed", e) }
-        core = null
+        // v1.6.1: save, close and null all happen under coreLock,
+        // so the load thread can never assign or close the same
+        // core concurrently — exactly one side closes it.
+        synchronized(coreLock) {
+            val c = core
+            if (c != null) {
+                try { saveSaveRam(c) } catch (e: Exception) { Log.w(TAG, "save on close failed", e) }
+                try { c.close() } catch (e: Exception) { Log.w(TAG, "core close failed", e) }
+            }
+            core = null
+        }
         // Stop the audio drain first (v1.4.12): it is the only other
         // thread touching the track, and it must be gone before the
         // track is released.
