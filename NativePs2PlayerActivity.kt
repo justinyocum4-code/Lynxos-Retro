@@ -82,8 +82,16 @@ import java.util.concurrent.atomic.AtomicLong
  * bottom-centre. It is hidden on the TV, which has no touchscreen.
  *
  * The game pauses when the screen goes away (Home, rotation) and
- * resumes when it comes back. Play! keeps its memory cards as
- * files under the system/save directories the bridge hands it.
+ * resumes when it comes back. Play! keeps its memory cards and
+ * config as files under its own data home — "<files dir>/Play
+ * Data Files", where the files dir comes from the EXTERNAL_STORAGE
+ * environment variable, NOT from the libretro system/save
+ * directories (the core never asks for those). Since v2.0.1 the
+ * bridge points EXTERNAL_STORAGE at the system dir handed over
+ * here (app-private storage) before the core starts; before that
+ * fix the core tried to create its home on the shared storage
+ * root, had no access, and the process aborted (SIGABRT) while
+ * loading the core.
  */
 class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
 

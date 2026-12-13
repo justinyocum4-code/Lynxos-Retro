@@ -110,6 +110,11 @@
       <button type="button" id="syncBtn">Sync now</button>
       <button type="button" id="accountBtn">Account</button>
     </div>
+    <div class="actions">
+      <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
+      <button type="button" id="rescanFolderBtn">Rescan folder</button>
+    </div>
+    <p class="note" id="romsFolderNote">Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
     <p class="note">Controls: hold the remote sideways, top to the left. The D-pad is the left stick and the D-pad: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad.</p>
     <p class="note">PlayStation 2 games play from files you add yourself: .iso, .chd, .cso, .isz, .elf, or a .cue with its disc file. Games for other systems are not shown in this version; they stay in your Drive library.</p>
   </main>
@@ -633,6 +638,8 @@
     });
     [
       { label: 'Add a game', run: goAddGame },
+      { label: 'Pick ROMs folder', run: pickRomsFolder },
+      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } },
       { label: 'Sync now', run: doSync },
       { label: 'Account', run: goAccount }
     ].forEach(function (item) {
@@ -703,6 +710,7 @@
 
   function sourceTag(game) {
     if (game.source === 'synced') return 'Synced';
+    if (game.source === 'folder') return 'ROMs folder';
     if (game.source === 'local') return 'On this device';
     if (game.note) return 'Music tracker';
     return 'Included';
@@ -802,6 +810,155 @@
     });
   }
 
+  // ---------- ROMs folder (v2.0.1) ----------
+  // Pick ONE folder once; the app scans it and lists every PS2
+  // game in it; tapping a game plays it in place — the Lemuroid
+  // model. Folder games live in localGames with source 'folder'
+  // and a docUri (plus support docUris for a .cue's disc file).
+  // The native side owns the picker, the scan and the direct
+  // launch; this side owns the library list and the talking.
+
+  var folderScanLoud = false;
+  var directPlayGame = null;
+
+  function updateRomsFolderNote(name) {
+    var el = $('romsFolderNote');
+    if (!el) return;
+    var folderName = name || '';
+    if (!folderName) {
+      try {
+        if (window.LynxosRetro && window.LynxosRetro.romsFolderName) folderName = window.LynxosRetro.romsFolderName() || '';
+      } catch (e) {}
+    }
+    el.textContent = folderName
+      ? 'Your ROMs folder is "' + folderName + '". Games in it are added automatically and play right where they sit. Rescan after adding new games to the folder.'
+      : 'Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.';
+  }
+
+  function pickRomsFolder() {
+    if (!window.LynxosRetro || !window.LynxosRetro.pickRomsFolder) {
+      announce('Picking a folder is not available in this version.');
+      return;
+    }
+    announce('Pick the folder where your PlayStation 2 games are.');
+    try {
+      window.LynxosRetro.pickRomsFolder();
+    } catch (e) {
+      announce('The folder picker could not be opened.');
+    }
+  }
+
+  // Called by the app when the folder picker closes.
+  window.__romsFolderPickResult = function (ok) {
+    if (!ok) {
+      announce('No folder was picked.');
+      return;
+    }
+    announce('ROMs folder saved. Scanning it now.');
+    updateRomsFolderNote('');
+    scanRomsFolder(true);
+  };
+
+  function scanRomsFolder(loud) {
+    var b = window.LynxosRetro;
+    if (!b || !b.scanRomsFolder || !b.romsFolderUri) return;
+    var have = '';
+    try { have = b.romsFolderUri() || ''; } catch (e) {}
+    if (!have) {
+      if (loud) announce('No ROMs folder picked yet. Use Pick ROMs folder first.');
+      return;
+    }
+    folderScanLoud = !!loud;
+    if (loud) announce('Scanning your ROMs folder.');
+    try {
+      b.scanRomsFolder();
+    } catch (e) {
+      folderScanLoud = false;
+    }
+  }
+
+  // Called by the app with the scan result JSON. The folder's
+  // games replace the previous folder games wholesale (a game
+  // removed from the folder leaves the library; a title Justin
+  // edited is kept, matched by document).
+  window.__romsScanResult = function (jsonStr) {
+    var res = null;
+    try { res = JSON.parse(jsonStr); } catch (e) {}
+    if (!res || !res.ok) {
+      if (folderScanLoud && res && res.error) announce(res.error);
+      folderScanLoud = false;
+      return;
+    }
+    var oldTitles = {};
+    localGames.forEach(function (g) {
+      if (g.source === 'folder') oldTitles[g.docUri] = g.title;
+    });
+    var kept = localGames.filter(function (g) { return g.source !== 'folder'; });
+    var added = 0;
+    var fresh = [];
+    (res.games || []).forEach(function (g) {
+      var isNew = !oldTitles.hasOwnProperty(g.docUri);
+      if (isNew) added++;
+      fresh.push({
+        id: 'folder-' + g.docUri,
+        title: isNew ? g.title : oldTitles[g.docUri],
+        system: 'ps2', core: systemCore('ps2'), author: 'You',
+        source: 'folder', docUri: g.docUri, fileName: g.name,
+        support: g.support || [],
+        addedAt: new Date().toISOString()
+      });
+    });
+    localGames = fresh.concat(kept);
+    saveLocalGames();
+    renderList();
+    updateRomsFolderNote(res.folderName || '');
+    if (folderScanLoud) {
+      announce('Found ' + fresh.length + (fresh.length === 1 ? ' game' : ' games') +
+        ' in your ROMs folder' + (added > 0 ? ', ' + added + ' new.' : '.'));
+    }
+    folderScanLoud = false;
+  };
+
+  // Called by the app when a direct (in-place) launch resolves.
+  // Success needs nothing — the player is in front, and its own
+  // outcome reporting takes over from there. Failure puts the
+  // library back with the real reason, spoken both ways.
+  window.__directPlayResult = function (ok, reason) {
+    var game = directPlayGame;
+    directPlayGame = null;
+    if (ok || !game) return;
+    setPlayingBridge(false);
+    var text = 'Could not start ' + game.title + '. ' + (reason || '');
+    $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
+    announce(text);
+    announceUrgent(text);
+    showScreen('library');
+  };
+
+  function playFolderGameDirect(game) {
+    showScreen('player');
+    setPlayingBridge(true);
+    $('nowPlaying').textContent = 'Loading ' + game.title + '…';
+    announce('Loading ' + game.title + '. ' + controlSummary('ps2'));
+    directPlayGame = game;
+    var support = (game.support || []).map(function (s) {
+      return { name: s.name, docUri: s.docUri };
+    });
+    var r = null;
+    try {
+      r = window.LynxosRetro.playFolderGame(game.title, game.docUri, JSON.stringify(support));
+    } catch (e) {}
+    if (r !== 'ok') {
+      directPlayGame = null;
+      setPlayingBridge(false);
+      var text = 'Could not start ' + game.title + '.';
+      $('nowPlaying').textContent = text;
+      announce(text);
+      announceUrgent(text);
+      showScreen('library');
+    }
+  }
+
   // ---------- Player ----------
 
   function playGame(game) {
@@ -815,6 +972,30 @@
     // player Activity (MainActivity branches on the system).
     // Nintendo DS stays on the web player below.
     if (game.system === 'ps2' || game.system === 'psx' || isNative2D(game.system)) {
+      // Play in place (v2.0.1): a ROMs-folder game starts from
+      // its real file — no export, no download, no copy. Same for
+      // a game added on this device when the app kept a copy of
+      // the picked file. Drive games keep the export flow below
+      // (theirs really is a download the first time).
+      if (game.system === 'ps2' && game.source === 'folder' &&
+          window.LynxosRetro && window.LynxosRetro.playFolderGame) {
+        playFolderGameDirect(game);
+        return;
+      }
+      if (game.system === 'ps2' && game.source === 'local' && game.idbKey &&
+          window.LynxosRetro && window.LynxosRetro.playLocalFile) {
+        var directLocal = null;
+        try {
+          directLocal = window.LynxosRetro.playLocalFile(game.title, game.fileName || '');
+        } catch (e) {}
+        if (directLocal === 'ok') {
+          showScreen('player');
+          setPlayingBridge(true);
+          $('nowPlaying').textContent = 'Loading ' + game.title + '…';
+          announce('Loading ' + game.title + '. ' + controlSummary('ps2'));
+          return;
+        }
+      }
       showScreen('player');
       setPlayingBridge(true);
       $('nowPlaying').textContent = 'Loading ' + game.title + '…';
@@ -3363,7 +3544,7 @@
     // v1.4.13: N64 always uses Parallel now (Mupen dropped) — the
     // stored per-game core resolves to Parallel, never Mupen.
     if (system === 'n64') core = 'parallel_n64';
-    if (game.source === 'local') {
+    if (game.source === 'local' || game.source === 'folder') {
       var found = null;
       for (var i = 0; i < localGames.length; i++) {
         if (localGames[i].id === game.id) { found = localGames[i]; break; }
@@ -3442,7 +3623,8 @@
     }
     deleteArmed = false;
     $('editDeleteBtn').textContent = 'Delete game';
-    if (game.source === 'local') {
+    if (game.source === 'local' || game.source === 'folder') {
+      var wasFolder = game.source === 'folder';
       localGames = localGames.filter(function (g) { return g.id !== game.id; });
       var done = Promise.resolve();
       if (game.idbKey) done = idbDelete(game.idbKey).catch(function () {});
@@ -3452,7 +3634,12 @@
       done.then(function () {
         saveLocalGames();
         renderList();
-        announce('Deleted ' + game.title + '.');
+        // A folder game's file is NOT deleted — only its library
+        // entry goes, and a rescan brings it back. Say so, so the
+        // reappearance is not a surprise.
+        announce(wasFolder
+          ? 'Removed ' + game.title + ' from the library. The file is still in your ROMs folder, so a rescan will add it back.'
+          : 'Deleted ' + game.title + '.');
         showScreen('library');
       });
       return;
@@ -3557,7 +3744,14 @@
     $('driveSignOutBtn').addEventListener('click', signOutDrive);
     $('driveCancelBtn').addEventListener('click', cancelDriveSignIn);
     $('syncBtn').addEventListener('click', doSync);
+    $('romsFolderBtn').addEventListener('click', pickRomsFolder);
+    $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
     $('backBtn').addEventListener('click', function () { location.reload(); });
+    updateRomsFolderNote('');
+    // A folder picked in an earlier session rescans itself on
+    // start, quietly, so games added to the folder since the last
+    // launch appear on their own.
+    scanRomsFolder(false);
 
     // Signed in before (tokens saved on this device)? Pick the session
     // back up, sync the library, and move any old-cloud games over.

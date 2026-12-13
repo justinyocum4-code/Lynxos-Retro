@@ -45,6 +45,32 @@
  * a silent black screen. Play! has no software renderer to fall
  * back to at all, so a failed GL handshake is a failed load, full
  * stop.
+ *
+ * v2.0.1 — the core-load SIGABRT fix. The v2.0.0 first test died
+ * with signal 6 during the "loading the PlayStation 2 game core"
+ * stage, i.e. inside nativeLoadCore, before the game file was ever
+ * touched (the same .iso runs fine in another emulator). Reading
+ * the core's own source showed why: the Play! libretro core NEVER
+ * calls GET_SYSTEM_DIRECTORY / GET_SAVE_DIRECTORY — the two dirs
+ * this bridge hands it go unused. Everything the core reads and
+ * writes (config.xml, memory cards, save states, logs) lives under
+ * its AppConfig base path, "<files dir>/Play Data Files", and on
+ * Android retro_init sets that files dir from the process
+ * environment: SetFilesDirPath(getenv("EXTERNAL_STORAGE")) — the
+ * SHARED storage root, /storage/emulated/0. The CPS2VM constructor
+ * (called from retro_init) then creates its whole vfs tree
+ * (vfs/rom0, vfs/host, vfs/mc0, vfs/mc1, vfs/hdd, arcaderoms,
+ * states/) under that base path. This app holds no shared-storage
+ * write access (targetSdk 34, scoped storage), so those creates
+ * fail; the core's filesystem layer throws, nothing in retro_init
+ * catches it, and the C++ runtime aborts the process — SIGABRT,
+ * exactly as reported. (RetroArch never hits this because it holds
+ * all-files access; the standalone Play! app never hits it because
+ * it points the files dir at its own app-private path from Java.)
+ * The fix is in nativeLoadCore, before retro_init: setenv
+ * EXTERNAL_STORAGE to the app-private system dir the Activity
+ * passes in, and pre-create the core's directory tree there, so
+ * every create the core attempts already exists or succeeds.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -65,6 +91,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 #include <unwind.h>
@@ -1390,6 +1418,55 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeSetSurface(JNIEnv *env, j
     pthread_mutex_unlock(&g_gl_mutex);
 }
 
+/* v2.0.1: mkdir -p for one absolute path. Best effort — failures
+ * are logged by the caller, never fatal here: the point is that
+ * the paths exist before the core's constructor tries to create
+ * them itself. */
+static void make_dirs(const char *path) {
+    if (!path || !path[0]) return;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s", path);
+    size_t len = strlen(tmp);
+    while (len > 1 && tmp[len - 1] == '/') tmp[--len] = '\0';
+    for (size_t i = 1; i <= len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\0') {
+            char save = tmp[i];
+            tmp[i] = '\0';
+            mkdir(tmp, 0755);
+            tmp[i] = save;
+        }
+    }
+}
+
+/* v2.0.1: pre-create the directory tree the Play! core builds
+ * under its AppConfig base path ("<files dir>/Play Data Files")
+ * inside its CPS2VM constructor — vfs/rom0, vfs/host, vfs/mc0,
+ * vfs/mc1, vfs/hdd, arcaderoms and states/ (the defaults in
+ * PS2VM.cpp, plus GetStateDirectoryPath). With the files dir
+ * redirected into app-private storage (see nativeLoadCore) these
+ * creates would succeed anyway; doing them first means the core's
+ * own EnsurePathExists calls find every path already present. */
+static void prepare_core_home(const char *files_dir_root) {
+    static const char *subs[] = {
+        "Play Data Files",
+        "Play Data Files/vfs",
+        "Play Data Files/vfs/rom0",
+        "Play Data Files/vfs/host",
+        "Play Data Files/vfs/mc0",
+        "Play Data Files/vfs/mc1",
+        "Play Data Files/vfs/hdd",
+        "Play Data Files/arcaderoms",
+        "Play Data Files/states",
+        NULL
+    };
+    char path[PATH_MAX];
+    for (int i = 0; subs[i]; i++) {
+        snprintf(path, sizeof path, "%s/%s", files_dir_root, subs[i]);
+        make_dirs(path);
+    }
+    LOGI("core home prepared under %s", files_dir_root);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadCore(JNIEnv *env, jobject thiz,
         jstring jcore_path, jstring jsystem_dir, jstring jsave_dir) {
@@ -1491,7 +1568,35 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_retro_set_audio_sample_batch(audio_batch_cb);
     g_retro_set_input_poll(input_poll_cb);
     g_retro_set_input_state(input_state_cb);
+    /* v2.0.1 (see the header): the core derives its whole data
+     * home from getenv("EXTERNAL_STORAGE") inside retro_init and
+     * creates directories under it while constructing the VM.
+     * Point that at the app-private system dir the Activity passed
+     * in (it is already created), and pre-create the core's tree,
+     * BEFORE retro_init runs. Without this the core tries to
+     * create "/storage/emulated/0/Play Data Files/..." with no
+     * shared-storage access, the create throws inside the VM
+     * constructor, and the process dies with SIGABRT during this
+     * call — the v2.0.0 crash. The breadcrumb steps bracket
+     * retro_init so a repeat abort still names the sub-stage in
+     * the crash file. */
+    record_bridge_step("core file opened");
+    if (g_system_dir[0]) {
+        const char *old_home = getenv("EXTERNAL_STORAGE");
+        LOGI("core home: EXTERNAL_STORAGE was %s", old_home ? old_home : "(unset)");
+        if (setenv("EXTERNAL_STORAGE", g_system_dir, 1) != 0) {
+            LOGW("could not redirect the core home; the core will use the shared storage root");
+        } else {
+            LOGI("core home redirected to %s", g_system_dir);
+        }
+        prepare_core_home(g_system_dir);
+    } else {
+        LOGW("no system dir handed over; core home left as-is");
+    }
+    record_bridge_step("core home ready");
+    record_bridge_step("core starting");
     g_retro_init();
+    record_bridge_step("core started");
     {
         struct retro_system_info info;
         memset(&info, 0, sizeof info);
@@ -1614,7 +1719,9 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
      * a reset for this one; handle_set_hw_render arms it again
      * during this load if the core asks for hardware rendering. */
     g_context_reset_pending = false;
+    record_bridge_step("game loading");
     bool ok = g_retro_load_game(&info);
+    record_bridge_step("game loaded");
     if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
     if (title) (*env)->ReleaseStringUTFChars(env, jtitle, title);
     if (!ok) {
