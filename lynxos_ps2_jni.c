@@ -71,6 +71,31 @@
  * EXTERNAL_STORAGE to the app-private system dir the Activity
  * passes in, and pre-create the core's directory tree there, so
  * every create the core attempts already exists or succeeds.
+ *
+ * v2.0.2 — the second landmine behind the first. The v2.0.1 retest
+ * still died inside retro_init ("Last graphics step: core
+ * starting"), with the env redirect verifiably in place. This time
+ * the shipped core binary itself was disassembled (buildbot
+ * arm64-v8a play_libretro_android.so, BuildID 800513da...). Two
+ * facts fall out of it:
+ *  (1) getenv("EXTERNAL_STORAGE") has exactly ONE call site in
+ *      the whole binary — the first line of retro_init — so the
+ *      v2.0.1 setenv, which runs before retro_init, IS seen. The
+ *      env theory was right but not sufficient.
+ *  (2) CPS2VM::Initialize() (called from retro_init) spawns the
+ *      VM thread, and that thread (CPS2VM::EmuThread) calls
+ *      Framework::CJavaVM::AttachCurrentThread unconditionally.
+ *      AttachCurrentThread dereferences CJavaVM::m_vm with no
+ *      null check. Nothing in the core ever sets m_vm: the
+ *      exported CJavaVM::SetJavaVM has ZERO call sites in the
+ *      binary and the core exports no JNI_OnLoad. The standalone
+ *      Play! app sets the VM from its own JNI layer at startup;
+ *      a libretro host that doesn't do the same leaves m_vm null,
+ *      and the VM thread dies dereferencing it while the calling
+ *      thread is still inside retro_init — same banner, same
+ *      stage. The fix below mirrors the standalone app: after
+ *      dlopen, hand the core our JavaVM through its own exported
+ *      SetJavaVM entry point, before retro_init runs.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -1581,6 +1606,31 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadCore(JNIEnv *env, job
      * retro_init so a repeat abort still names the sub-stage in
      * the crash file. */
     record_bridge_step("core file opened");
+    /* v2.0.2 (see the header): the core's VM thread attaches
+     * itself to the JVM through Framework::CJavaVM, whose m_vm
+     * the core never sets itself — the host app is expected to
+     * hand it over via the exported CJavaVM::SetJavaVM (the
+     * standalone Play! app does exactly this from its JNI
+     * layer). Left null, the VM thread dereferences a null
+     * JavaVM inside retro_init and takes the process down.
+     * Give the core this process's JavaVM before retro_init. */
+    {
+        JavaVM *jvm = NULL;
+        if ((*env)->GetJavaVM(env, &jvm) == JNI_OK && jvm) {
+            typedef void (*set_java_vm_fn)(JavaVM *);
+            set_java_vm_fn set_java_vm = (set_java_vm_fn) dlsym(
+                g_core_handle, "_ZN9Framework7CJavaVM9SetJavaVMEP7_JavaVM");
+            if (set_java_vm) {
+                set_java_vm(jvm);
+                LOGI("core JavaVM handed over");
+                record_bridge_step("core javavm set");
+            } else {
+                LOGW("core has no CJavaVM::SetJavaVM export; VM thread attach will fail");
+            }
+        } else {
+            LOGW("could not get this process's JavaVM for the core");
+        }
+    }
     if (g_system_dir[0]) {
         const char *old_home = getenv("EXTERNAL_STORAGE");
         LOGI("core home: EXTERNAL_STORAGE was %s", old_home ? old_home : "(unset)");
