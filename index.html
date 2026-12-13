@@ -110,8 +110,8 @@
       <button type="button" id="syncBtn">Sync now</button>
       <button type="button" id="accountBtn">Account</button>
     </div>
-    <p class="note">Controls: hold the remote sideways, top to the left. The D-pad moves: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is A, channel down is B. Tap OK for Start and pause. Tap Back to roll. Hold Back and press OK for Y, channel up for L, channel down for R. Double tap channel down to hold run on or off. PlayStation: channel up is Cross, channel down is Circle, tap Back is Triangle, hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad. Quick save is 1, quick load is 2.</p>
-    <p class="note">The games included here are free homebrew and public-domain games, released free by their authors. No commercial games are included.</p>
+    <p class="note">Controls: hold the remote sideways, top to the left. The D-pad is the left stick and the D-pad: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad.</p>
+    <p class="note">PlayStation 2 games play from files you add yourself: .iso, .chd, .cso, .isz, .elf, or a .cue with its disc file. Games for other systems are not shown in this version; they stay in your Drive library.</p>
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
@@ -206,18 +206,15 @@
   // ---------- Data ----------
 
   // System id -> tab label + EmulatorJS core id.
+  // v2.0.0: Lynxos Retro is a PlayStation 2 player now. PS2 is the
+  // only system in the menus; every other system's games stay in
+  // the Drive library and are hidden by REMOVED_SYSTEMS below
+  // (same reversible pattern as the PS1/N64 removal in v1.5.1).
+  // The ps2 entry's core is null: PS2 never runs on the web
+  // player — playGame routes it to the native PS2 player.
   var SYSTEMS = [
     { id: 'all', label: 'All', core: null },
-    { id: 'nes', label: 'NES', core: 'nes' },
-    { id: 'snes', label: 'SNES', core: 'snes' },
-    { id: 'gb', label: 'Game Boy', core: 'gb' },
-    { id: 'gbc', label: 'Game Boy Color', core: 'gb' },
-    { id: 'gba', label: 'Game Boy Advance', core: 'gba' },
-    { id: 'segaMD', label: 'Genesis', core: 'segaMD' },
-    { id: 'segaMS', label: 'Master System', core: 'segaMS' },
-    { id: 'segaGG', label: 'Game Gear', core: 'segaGG' },
-    { id: 'atari2600', label: 'Atari 2600', core: 'atari2600' },
-    { id: 'nds', label: 'Nintendo DS', core: 'nds' }
+    { id: 'ps2', label: 'PlayStation 2', core: null }
   ];
 
   function systemLabel(id) {
@@ -342,6 +339,9 @@
     }
     if (system === 'psx') {
       return base + 'Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave.';
+    }
+    if (system === 'ps2') {
+      return base + 'The D-pad is the left stick and the D-pad. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave.';
     }
     if (system === 'n64') {
       return base + 'The D-pad is the control stick, channel up is A, channel down is B. Tap OK for Start. Tap Back for Z. Hold Back and press the D-pad for the C buttons, channel up for L, channel down for R. Hold Back alone for half a second to leave.';
@@ -690,7 +690,11 @@
   // at Justin's request (Nov 27, 2026) — the native players never
   // worked reliably on the TV. Their games stay in Drive and in
   // library.json, hidden here, so they can come back.
-  var REMOVED_SYSTEMS = ['n64', 'psx'];
+  // v2.0.0: the redo to a PS2-only app extends the same treatment
+  // to every other system (Justin's decision, Dec 13, 2026): all
+  // non-PS2 games stay in Drive and in library.json, hidden here,
+  // and the bundled homebrew games are filtered out with them.
+  var REMOVED_SYSTEMS = ['n64', 'psx', 'nes', 'snes', 'gb', 'gbc', 'gba', 'segaMD', 'segaMS', 'segaGG', 'atari2600', 'nds'];
   function filteredGames() {
     var visible = allGames().filter(function (g) { return REMOVED_SYSTEMS.indexOf(g.system) === -1; });
     if (currentTab === 'all') return visible;
@@ -805,10 +809,12 @@
     // "Could not start" never survives a later good play (v1.6.1).
     var outcomeLine = $('playerOutcomeLine');
     if (outcomeLine) { outcomeLine.textContent = ''; outcomeLine.hidden = true; }
-    // PlayStation and the 2D systems run on the native player (real
-    // ARM code, not the browser): export the game file to the app
-    // and hand it over. Nintendo DS stays on the web player below.
-    if (game.system === 'psx' || isNative2D(game.system)) {
+    // PlayStation 2, PlayStation and the 2D systems run on the
+    // native player (real ARM code, not the browser): export the
+    // game file to the app and hand it over. PS2 goes to its own
+    // player Activity (MainActivity branches on the system).
+    // Nintendo DS stays on the web player below.
+    if (game.system === 'ps2' || game.system === 'psx' || isNative2D(game.system)) {
       showScreen('player');
       setPlayingBridge(true);
       $('nowPlaying').textContent = 'Loading ' + game.title + '…';
@@ -1742,6 +1748,43 @@
   // file still has to be sent (a rewritten .cue), and null when it
   // was already streamed during extraction.
   function pickNativeFiles(system, catalog) {
+    if (system === 'ps2') {
+      // PlayStation 2 (v2.0.0): the Play! core takes .iso, .chd,
+      // .cso, .cue, .elf, .isz — never a standalone .bin (the core
+      // decides bootability by extension, and .bin is not in its
+      // list). A .cue + its disc file works exactly like PS1
+      // below: the cue is held back, its FILE lines are rewritten
+      // to the real basenames, and the disc file rides along as
+      // support.
+      var ps2Cues = filesWithExt(catalog, ['cue']);
+      for (var ci = 0; ci < ps2Cues.length; ci++) {
+        var ps2CueName = ps2Cues[ci];
+        if (!catalog[ps2CueName].bytes) continue;
+        var ps2CueText = bytesToLatin1(catalog[ps2CueName].bytes);
+        var ps2Refs = cueReferencedFiles(ps2CueText);
+        var ps2Support = [];
+        var ps2RefToEntry = {};
+        ps2Refs.forEach(function (ref) {
+          var want = baseNameOf(ref).toLowerCase();
+          Object.keys(catalog).forEach(function (name) {
+            if (baseNameOf(name).toLowerCase() === want && ps2Support.indexOf(name) < 0) {
+              ps2Support.push(name);
+              if (!ps2RefToEntry[want]) ps2RefToEntry[want] = baseNameOf(name);
+            }
+          });
+        });
+        if (ps2Support.length > 0) {
+          return {
+            main: ps2CueName,
+            mainBytes: latin1ToBytes(rewriteCueToBasenames(ps2CueText, ps2RefToEntry)),
+            support: ps2Support
+          };
+        }
+      }
+      var ps2Single = firstFileWithExt(catalog, ['iso', 'chd', 'cso', 'isz', 'elf']);
+      if (ps2Single) return { main: ps2Single, mainBytes: null, support: [] };
+      return null;
+    }
     if (system === 'psx') {
       var cues = filesWithExt(catalog, ['cue']);
       for (var i = 0; i < cues.length; i++) {
@@ -2181,7 +2224,7 @@
   function updateSyncStatus() {
     var el = $('syncStatus');
     if (!syncConfigured) {
-      el.textContent = 'Cloud sync is not set up yet — the games included in the app work offline.';
+      el.textContent = 'Cloud sync is not set up yet — games you add on this device still work offline.';
     } else if (currentUser) {
       el.textContent = 'Signed in with Google as ' + currentUser.email + ' — your library syncs through Google Drive.';
     } else {
@@ -2200,7 +2243,7 @@
   function updateAccountStatus(msg, kind) {
     var el = $('accountStatus');
     if (msg) setStatus(el, msg, kind);
-    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. The app works offline with the games included.', '');
+    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. Games on this device still work offline.', '');
     else if (currentUser) setStatus(el, 'Signed in with Google as ' + currentUser.email + '.', 'ok');
     else setStatus(el, 'Not signed in.', '');
   }
@@ -3185,8 +3228,10 @@
     var status = $('addStatus');
     // PlayStation tip, hint only: .chd files load faster and use less
     // of the TV's memory. Any format still works — this never blocks.
+    // v2.0.0: the same tip applies to PlayStation 2 (the Play! core
+    // reads .chd too), so it shows for ps2 as well as psx.
     var chdHint = $('addChdHint');
-    var showChdHint = system === 'psx' && !!file && !/\.chd$/i.test(file.name);
+    var showChdHint = (system === 'psx' || system === 'ps2') && !!file && !/\.chd$/i.test(file.name);
     if (chdHint) {
       chdHint.hidden = !showChdHint;
       if (showChdHint) {
@@ -3518,7 +3563,7 @@
     // back up, sync the library, and move any old-cloud games over.
     refreshSession();
 
-    announce('Lynxos Retro. ' + BUNDLED.length + ' games included.');
+    announce('Lynxos Retro. PlayStation 2 games.');
   }
 
   if (document.readyState === 'loading') {
