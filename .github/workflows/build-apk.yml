@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.0'
+        default: '2.0.1'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '50'
+        default: '51'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Lynxos Retro is now a PlayStation 2 player: a new native PS2 player (Play! core) that also runs on the 32-bit TV. Other systems are removed from the menus; their games stay in your Drive library, hidden.'
+        default: 'Fixes the PlayStation 2 player closing while loading the game core. New: pick one ROMs folder and every PlayStation 2 game in it is added automatically and plays right where it sits — no uploading, no downloading. Games added on this device also start in place.'
 
 jobs:
   build:
@@ -409,11 +409,19 @@ jobs:
           import android.speech.tts.UtteranceProgressListener;
           import android.content.Intent;
           import android.content.res.Configuration;
+          import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
+          import android.os.Environment;
           import android.os.Handler;
           import android.os.Looper;
+          import android.os.ParcelFileDescriptor;
           import android.os.SystemClock;
+          import android.os.storage.StorageManager;
+          import android.os.storage.StorageVolume;
+          import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
+          import android.system.Os;
           import android.util.Base64;
           import android.widget.Toast;
           import android.view.KeyEvent;
@@ -429,14 +437,38 @@ jobs:
           import java.io.File;
           import java.io.FileOutputStream;
           import java.io.FileReader;
+          import java.io.InputStream;
           import java.text.SimpleDateFormat;
+          import java.util.ArrayList;
           import java.util.Date;
+          import java.util.HashSet;
+          import java.util.List;
           import java.util.Locale;
+          import java.util.Set;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
 
           public class MainActivity extends Activity {
               private WebView webView;
               private ValueCallback<Uri[]> fileChooserCallback;
               private static final int FILE_CHOOSER_REQUEST = 1001;
+              /* ROMs folder (v2.0.1): the one folder Justin picks
+                 whose PS2 games are scanned into the library and
+                 played in place, Lemuroid-style. The tree URI is
+                 kept in prefs (PLAYER_PREFS) with a persistable
+                 read grant, so it survives restarts. */
+              private static final int ROMS_FOLDER_REQUEST = 1002;
+              private static final String ROMS_FOLDER_URI_KEY = "romsFolderUri";
+              /* Play-in-place, fd route (v2.0.1): when a folder
+                 game's document has no resolvable filesystem path,
+                 the player opens it through this descriptor (held
+                 open for the whole play session and reached through
+                 a symlink whose name carries the real extension).
+                 Closed when the session ends or the next direct
+                 launch replaces it. */
+              private ParcelFileDescriptor directGameFd = null;
               private boolean backArmed = false;
               private String pendingAuthUrl = null;
               private boolean pageReady = false;
@@ -1457,6 +1489,495 @@ jobs:
                   public void nativeDeleteCache(String title, String system) {
                       try { deleteRecursive(extractCacheDir(title, system)); } catch (Exception ignored) {}
                   }
+
+                  /* ---------- ROMs folder + play in place (v2.0.1) ----------
+                     The Lemuroid model Justin asked for: pick ONE
+                     folder once; the app scans it and lists every
+                     PS2 game in it; tapping a game plays it right
+                     where it sits — no upload, no download, no
+                     export. The folder grant is persistable and the
+                     tree URI is kept in prefs, so the folder is
+                     remembered across launches and rescanned on
+                     start (and from the Rescan button) — games
+                     added to the folder appear on their own. */
+
+                  /* Extensions the Play! core boots (its own
+                     valid_extensions list). A standalone .bin is
+                     NOT one — a .bin only plays as a .cue's disc
+                     file, exactly like the archive flow. */
+                  private boolean isPs2GameExt(String ext) {
+                      return "iso".equals(ext) || "chd".equals(ext) || "cso".equals(ext) ||
+                             "isz".equals(ext) || "elf".equals(ext);
+                  }
+                  private String extOfName(String name) {
+                      if (name == null) return "";
+                      int dot = name.lastIndexOf('.');
+                      return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.US);
+                  }
+
+                  /* Open the system folder picker. The result
+                     lands in onActivityResult (ROMS_FOLDER_REQUEST),
+                     which saves the tree and tells the page. */
+                  @JavascriptInterface
+                  public void pickRomsFolder() {
+                      mainHandler.post(new Runnable() {
+                          @Override public void run() {
+                              Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                              intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                                              Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                              try {
+                                  startActivityForResult(intent, ROMS_FOLDER_REQUEST);
+                              } catch (Exception e) {
+                                  evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(false);");
+                              }
+                          }
+                      });
+                  }
+
+                  /* The saved ROMs folder tree URI, or "" when no
+                     folder has been picked yet. */
+                  @JavascriptInterface
+                  public String romsFolderUri() {
+                      try {
+                          String s = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(ROMS_FOLDER_URI_KEY, "");
+                          return s == null ? "" : s;
+                      } catch (Exception e) { return ""; }
+                  }
+
+                  /* Display name of one document ("" when unknown). */
+                  private String queryDisplayName(Uri docUri) {
+                      Cursor c = null;
+                      try {
+                          c = getContentResolver().query(docUri,
+                              new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                              null, null, null);
+                          if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+                      } catch (Exception ignored) {
+                      } finally { if (c != null) c.close(); }
+                      return "";
+                  }
+
+                  /* The saved folder's display name, for the
+                     library screen's folder note. */
+                  @JavascriptInterface
+                  public String romsFolderName() {
+                      try {
+                          String s = romsFolderUri();
+                          if (s.isEmpty()) return "";
+                          Uri treeUri = Uri.parse(s);
+                          String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                          return queryDisplayName(
+                              DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId));
+                      } catch (Exception e) { return ""; }
+                  }
+
+                  /* One folder level's documents:
+                     {docId, name, mime, size, parentDocId}. */
+                  private List<String[]> queryChildDocs(Uri treeUri, String parentDocId) {
+                      List<String[]> out = new ArrayList<>();
+                      Cursor c = null;
+                      try {
+                          Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+                          c = getContentResolver().query(childrenUri, new String[]{
+                              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                              DocumentsContract.Document.COLUMN_MIME_TYPE,
+                              DocumentsContract.Document.COLUMN_SIZE}, null, null, null);
+                          if (c != null) {
+                              while (c.moveToNext()) {
+                                  String id = c.isNull(0) ? "" : c.getString(0);
+                                  String name = c.isNull(1) ? "" : c.getString(1);
+                                  String mime = c.isNull(2) ? "" : c.getString(2);
+                                  String size = c.isNull(3) ? "-1" : String.valueOf(c.getLong(3));
+                                  out.add(new String[]{id, name, mime, size, parentDocId});
+                              }
+                          }
+                      } catch (Exception ignored) {
+                      } finally { if (c != null) c.close(); }
+                      return out;
+                  }
+
+                  /* Read a small document as text (a .cue sheet).
+                     Returns "" on any failure. */
+                  private String readDocText(Uri docUri, int maxBytes) {
+                      InputStream in = null;
+                      try {
+                          in = getContentResolver().openInputStream(docUri);
+                          if (in == null) return "";
+                          byte[] buf = new byte[maxBytes];
+                          int total = 0;
+                          while (total < maxBytes) {
+                              int n = in.read(buf, total, maxBytes - total);
+                              if (n < 0) break;
+                              total += n;
+                          }
+                          return new String(buf, 0, total, "UTF-8");
+                      } catch (Exception e) {
+                          return "";
+                      } finally {
+                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+                      }
+                  }
+
+                  /* Scan the saved ROMs folder on a background
+                     thread; the result JSON reaches the page
+                     through window.__romsScanResult. Top level
+                     plus one level of subfolders (games often sit
+                     one folder deep). A .cue becomes a game only
+                     with its referenced disc file beside it, and
+                     that disc file is then claimed — never listed
+                     as a game of its own. */
+                  @JavascriptInterface
+                  public void scanRomsFolder() {
+                      new Thread(new Runnable() {
+                          @Override public void run() { doScanRomsFolder(); }
+                      }).start();
+                  }
+                  private void doScanRomsFolder() {
+                      JSONObject out = new JSONObject();
+                      try {
+                          String treeStr = romsFolderUri();
+                          if (treeStr.isEmpty()) {
+                              out.put("ok", false);
+                              out.put("error", "No ROMs folder has been picked yet.");
+                              deliverScanResult(out);
+                              return;
+                          }
+                          Uri treeUri = Uri.parse(treeStr);
+                          String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                          out.put("folderName", queryDisplayName(
+                              DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)));
+                          List<String[]> docs = new ArrayList<>();
+                          List<String[]> top = queryChildDocs(treeUri, treeDocId);
+                          docs.addAll(top);
+                          for (String[] d : top) {
+                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(d[2])) {
+                                  docs.addAll(queryChildDocs(treeUri, d[0]));
+                              }
+                              if (docs.size() > 1000) break;
+                          }
+                          /* Pass 1: .cue sheets with their disc
+                             files (support rides along by name). */
+                          JSONArray games = new JSONArray();
+                          Set<String> claimed = new HashSet<>();
+                          Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+\"([^\"]+)\"");
+                          for (String[] d : docs) {
+                              if (!"cue".equals(extOfName(d[1]))) continue;
+                              Uri cueUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]);
+                              String cueText = readDocText(cueUri, 256 * 1024);
+                              if (cueText.isEmpty()) continue;
+                              JSONArray support = new JSONArray();
+                              for (String line : cueText.split("\\r\\n|\\n|\\r")) {
+                                  Matcher m = fileLine.matcher(line);
+                                  if (!m.find()) continue;
+                                  String want = safeFileName(m.group(1)).toLowerCase(Locale.US);
+                                  for (String[] sib : docs) {
+                                      if (!sib[4].equals(d[4])) continue;
+                                      if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
+                                      JSONObject s = new JSONObject();
+                                      s.put("name", sib[1]);
+                                      s.put("docUri", DocumentsContract
+                                          .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
+                                      support.put(s);
+                                      claimed.add(sib[0]);
+                                      break;
+                                  }
+                              }
+                              if (support.length() == 0) continue;
+                              JSONObject g = new JSONObject();
+                              g.put("title", titleOfName(d[1]));
+                              g.put("name", d[1]);
+                              g.put("ext", "cue");
+                              g.put("size", Long.parseLong(d[3]));
+                              g.put("docUri", cueUri.toString());
+                              g.put("support", support);
+                              games.put(g);
+                          }
+                          /* Pass 2: single-file games not claimed
+                             by a .cue. */
+                          for (String[] d : docs) {
+                              String ext = extOfName(d[1]);
+                              if (!isPs2GameExt(ext)) continue;
+                              if (claimed.contains(d[0])) continue;
+                              JSONObject g = new JSONObject();
+                              g.put("title", titleOfName(d[1]));
+                              g.put("name", d[1]);
+                              g.put("ext", ext);
+                              g.put("size", Long.parseLong(d[3]));
+                              g.put("docUri", DocumentsContract
+                                  .buildDocumentUriUsingTree(treeUri, d[0]).toString());
+                              g.put("support", new JSONArray());
+                              games.put(g);
+                          }
+                          out.put("ok", true);
+                          out.put("games", games);
+                      } catch (Exception e) {
+                          try {
+                              out.put("ok", false);
+                              out.put("error", "The ROMs folder could not be read. Pick it again.");
+                          } catch (Exception ignored) {}
+                      }
+                      deliverScanResult(out);
+                  }
+                  private String titleOfName(String name) {
+                      if (name == null) return "Untitled game";
+                      int dot = name.lastIndexOf('.');
+                      String t = dot > 0 ? name.substring(0, dot) : name;
+                      return t.isEmpty() ? "Untitled game" : t;
+                  }
+                  private void deliverScanResult(JSONObject out) {
+                      evalJs("if(window.__romsScanResult)window.__romsScanResult(" +
+                             JSONObject.quote(out.toString()) + ");");
+                  }
+
+                  /* ---------- play in place ---------- */
+
+                  /* Launch the PS2 player with a file that is
+                     already final: no export state, no cache
+                     bookkeeping — the file IS the game. */
+                  private void launchDirectGame(final String title, final File gameFile) {
+                      mainHandler.post(new Runnable() {
+                          @Override public void run() {
+                              nativeTitle = title;
+                              nativeSystem = "ps2";
+                              nativeCore = "";
+                              launchNativePlayer(gameFile);
+                          }
+                      });
+                  }
+                  private void directPlayResult(boolean ok, String reason) {
+                      evalJs("if(window.__directPlayResult)window.__directPlayResult(" +
+                             (ok ? "true" : "false") + "," + JSONObject.quote(reason == null ? "" : reason) + ");");
+                  }
+
+                  /* A document's real filesystem path, when it
+                     has one: external-storage documents (the
+                     primary volume and SD cards) and raw-path
+                     documents resolve directly. Anything else
+                     returns null and the caller falls back. */
+                  private File resolveDocumentFile(Uri docUri) {
+                      try {
+                          String docId = DocumentsContract.getDocumentId(docUri);
+                          if (docId == null) return null;
+                          if (docId.startsWith("raw:")) {
+                              File f = new File(docId.substring(4));
+                              return f.isFile() ? f : null;
+                          }
+                          if (!"com.android.externalstorage.documents".equals(docUri.getAuthority())) {
+                              return null;
+                          }
+                          int colon = docId.indexOf(':');
+                          if (colon <= 0) return null;
+                          String volume = docId.substring(0, colon);
+                          String rel = docId.substring(colon + 1);
+                          File root = null;
+                          if ("primary".equalsIgnoreCase(volume)) {
+                              root = Environment.getExternalStorageDirectory();
+                          } else if ("home".equalsIgnoreCase(volume)) {
+                              root = new File(Environment.getExternalStorageDirectory(), "Documents");
+                          } else {
+                              root = findVolumeRoot(volume);
+                          }
+                          if (root == null) return null;
+                          File f = rel.isEmpty() ? root : new File(root, rel);
+                          return f.isFile() ? f : null;
+                      } catch (Exception e) { return null; }
+                  }
+                  private File findVolumeRoot(String volumeId) {
+                      try {
+                          StorageManager sm = (StorageManager) getSystemService(STORAGE_SERVICE);
+                          if (sm != null) {
+                              for (StorageVolume v : sm.getStorageVolumes()) {
+                                  String uuid = v.getUuid();
+                                  if (uuid != null && uuid.equalsIgnoreCase(volumeId) &&
+                                      android.os.Build.VERSION.SDK_INT >= 30) {
+                                      File d = v.getDirectory();
+                                      if (d != null) return d;
+                                  }
+                              }
+                          }
+                      } catch (Exception ignored) {}
+                      File guess = new File("/storage/" + volumeId);
+                      return guess.isDirectory() ? guess : null;
+                  }
+
+                  /* Copy one document into a file; returns the
+                     byte count, or -1 on failure. */
+                  private long copyDocToFile(Uri docUri, File out) {
+                      InputStream in = null;
+                      try {
+                          in = getContentResolver().openInputStream(docUri);
+                          if (in == null) return -1;
+                          FileOutputStream fos = new FileOutputStream(out);
+                          long written = 0;
+                          try {
+                              byte[] buf = new byte[1024 * 1024];
+                              int n;
+                              while ((n = in.read(buf)) > 0) {
+                                  fos.write(buf, 0, n);
+                                  written += n;
+                              }
+                          } finally { fos.close(); }
+                          return written;
+                      } catch (Exception e) {
+                          return -1;
+                      } finally {
+                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+                      }
+                  }
+
+                  /* Play a ROMs-folder game in place. Three
+                     routes, in order: (A) the document's real
+                     path — the normal case, the player opens the
+                     actual file in Justin's folder; (B) an open
+                     file descriptor reached through a symlink
+                     whose name carries the real extension (the
+                     core decides bootability by extension), the
+                     descriptor held for the whole session;
+                     (C) a one-time copy into the extract-once
+                     cache — only when neither direct route
+                     exists (a .cue with no real path needs its
+                     disc file beside it, which only a copy can
+                     arrange). Runs on a background thread because
+                     route C can move gigabytes; the result reaches
+                     the page through window.__directPlayResult. */
+                  @JavascriptInterface
+                  public String playFolderGame(final String title, final String docUriStr,
+                                               final String supportJson) {
+                      new Thread(new Runnable() {
+                          @Override public void run() { doPlayFolderGame(title, docUriStr, supportJson); }
+                      }).start();
+                      return "ok";
+                  }
+                  private void doPlayFolderGame(String title, String docUriStr, String supportJson) {
+                      try {
+                          Uri docUri = Uri.parse(docUriStr);
+                          String name = queryDisplayName(docUri);
+                          String ext = extOfName(name);
+                          /* Route A: real path. */
+                          File real = resolveDocumentFile(docUri);
+                          if (real != null && real.canRead()) {
+                              launchDirectGame(title, real);
+                              directPlayResult(true, "");
+                              return;
+                          }
+                          /* A finished route-C copy from an
+                             earlier play: use it instead of
+                             copying again. (Checked after route A
+                             on purpose — when the real file is
+                             reachable it stays authoritative, so a
+                             replaced game in the folder is never
+                             shadowed by a stale copy.) */
+                          File cached = validatedCachedFile(extractCacheDir(title, "ps2"));
+                          if (cached != null) {
+                              launchDirectGame(title, cached);
+                              directPlayResult(true, "");
+                              return;
+                          }
+                          /* Route B: held fd + extension symlink
+                             (single-file games only). */
+                          if (isPs2GameExt(ext)) {
+                              ParcelFileDescriptor pfd = null;
+                              try {
+                                  pfd = getContentResolver().openFileDescriptor(docUri, "r");
+                              } catch (Exception ignored) {}
+                              if (pfd != null) {
+                                  boolean linked = false;
+                                  try {
+                                      closeDirectGameFd();
+                                      directGameFd = pfd;
+                                      File linkDir = new File(getFilesDir(), "direct-links");
+                                      linkDir.mkdirs();
+                                      File link = new File(linkDir, safeFileName(title) + "." + ext);
+                                      if (link.exists()) link.delete();
+                                      Os.symlink("/proc/self/fd/" + pfd.getFd(), link.getAbsolutePath());
+                                      linked = link.exists();
+                                      if (linked) {
+                                          launchDirectGame(title, link);
+                                          directPlayResult(true, "");
+                                          return;
+                                      }
+                                  } catch (Exception ignored) {}
+                                  if (!linked) closeDirectGameFd();
+                              }
+                          }
+                          /* Route C: one-time copy into the
+                             extract-once cache (main + support),
+                             then play the copy — and every later
+                             play hits the finished cache first. */
+                          File tmpDir = extractCacheTempDir(title, "ps2");
+                          deleteRecursive(tmpDir);
+                          tmpDir.mkdirs();
+                          String mainName = baseNameOf(name.isEmpty() ? (title + ".iso") : name);
+                          File mainFile = new File(tmpDir, mainName);
+                          long written = copyDocToFile(docUri, mainFile);
+                          if (written <= 0) {
+                              deleteRecursive(tmpDir);
+                              directPlayResult(false, "The game file could not be read from your ROMs folder.");
+                              return;
+                          }
+                          try {
+                              JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
+                              for (int i = 0; i < support.length(); i++) {
+                                  JSONObject s = support.getJSONObject(i);
+                                  File sf = new File(tmpDir, baseNameOf(s.optString("name", "")));
+                                  if (copyDocToFile(Uri.parse(s.optString("docUri", "")), sf) <= 0) {
+                                      deleteRecursive(tmpDir);
+                                      directPlayResult(false, "A file this game needs could not be read from your ROMs folder.");
+                                      return;
+                                  }
+                              }
+                          } catch (Exception e) {
+                              deleteRecursive(tmpDir);
+                              directPlayResult(false, "A file this game needs could not be read from your ROMs folder.");
+                              return;
+                          }
+                          if (!writeMainFile(tmpDir, mainFile.getName(), written)) {
+                              deleteRecursive(tmpDir);
+                              directPlayResult(false, "The game could not be prepared on this device.");
+                              return;
+                          }
+                          File dir = extractCacheDir(title, "ps2");
+                          deleteRecursive(dir);
+                          if (!tmpDir.renameTo(dir)) {
+                              deleteRecursive(tmpDir);
+                              directPlayResult(false, "The game could not be prepared on this device.");
+                              return;
+                          }
+                          launchDirectGame(title, new File(dir, mainFile.getName()));
+                          directPlayResult(true, "");
+                      } catch (Exception e) {
+                          directPlayResult(false, "The game could not be started from your ROMs folder.");
+                      }
+                  }
+
+                  /* Play a game that was added on this device (a
+                     single-file local add) in place, from the
+                     native-side copy kept when the file was
+                     picked (see keepLocalCopyOfPickedFile).
+                     Returns "ok" when the player was launched;
+                     anything else means no copy exists and the
+                     page falls back to its normal flow. */
+                  @JavascriptInterface
+                  public String playLocalFile(String title, String fileName) {
+                      try {
+                          if (fileName == null || fileName.isEmpty()) return "missing";
+                          File f = new File(new File(getFilesDir(), "local-games"), safeFileName(fileName));
+                          if (!f.isFile() || f.length() <= 0) return "missing";
+                          final File gameFile = f;
+                          final String t = title;
+                          mainHandler.post(new Runnable() {
+                              @Override public void run() {
+                                  nativeTitle = t;
+                                  nativeSystem = "ps2";
+                                  nativeCore = "";
+                                  launchNativePlayer(gameFile);
+                              }
+                          });
+                          return "ok";
+                      } catch (Exception e) { return "missing"; }
+                  }
               }
 
               /* Shared with RemoteKeyService (the accessibility
@@ -1478,6 +1999,107 @@ jobs:
                               "(function(){ try { if (window.__remoteKeyTest) window.__remoteKeyTest(" + code + "); } catch(e){} })()", null);
                       }
                   });
+              }
+
+              /* Run a snippet in the page (v2.0.1): the ROMs folder
+                 flow hands its pick/scan/play results back through
+                 here. Posted to the WebView's thread and guarded —
+                 a page that is not ready yet simply misses the call,
+                 and the page re-asks on load. */
+              public void evalJs(final String js) {
+                  final WebView wv = webView;
+                  if (wv == null) return;
+                  wv.post(new Runnable() {
+                      @Override public void run() {
+                          try { wv.evaluateJavascript(js, null); } catch (Exception ignored) {}
+                      }
+                  });
+              }
+
+              /* Plain-file-name sanitiser (v2.0.1): basename plus
+                 the same character set the export flow's
+                 baseNameOf keeps, so a name computed here and a
+                 name computed there agree for plain file names. */
+              private static String safeFileName(String name) {
+                  if (name == null) return "";
+                  String base = name.replace('\\', '/');
+                  int slash = base.lastIndexOf('/');
+                  if (slash >= 0) base = base.substring(slash + 1);
+                  return base.replaceAll("[^A-Za-z0-9._-]", "_");
+              }
+
+              /* Close the held play-in-place descriptor, if any
+                 (v2.0.1). Called when a play session is over (the
+                 player returned) and before a new one replaces it. */
+              private void closeDirectGameFd() {
+                  if (directGameFd != null) {
+                      try { directGameFd.close(); } catch (Exception ignored) {}
+                      directGameFd = null;
+                  }
+              }
+
+              /* Keep a native-side copy of a game file picked in
+                 the Add Game screen (v2.0.1), so a game added on
+                 this device can later PLAY IN PLACE from
+                 filesDir/local-games instead of being pushed
+                 through the WebView chunk export again. Runs on a
+                 background thread; the copy lands as a temp file
+                 and is renamed into place only when complete, so
+                 the play side can trust any finished file it finds.
+                 Only PS2 game files are kept (this app is PS2-only
+                 now); anything else is the page's business as
+                 before. */
+              private void keepLocalCopyOfPickedFile(final Uri uri) {
+                  if (uri == null) return;
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          try {
+                              String name = null;
+                              long size = -1;
+                              Cursor c = getContentResolver().query(uri, null, null, null, null);
+                              if (c != null) {
+                                  try {
+                                      if (c.moveToFirst()) {
+                                          int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                          int si = c.getColumnIndex(OpenableColumns.SIZE);
+                                          if (ni >= 0) name = c.getString(ni);
+                                          if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
+                                      }
+                                  } finally { c.close(); }
+                              }
+                              if (name == null || name.isEmpty()) return;
+                              String lower = name.toLowerCase(Locale.US);
+                              if (!(lower.endsWith(".iso") || lower.endsWith(".chd") ||
+                                    lower.endsWith(".cso") || lower.endsWith(".isz") ||
+                                    lower.endsWith(".cue") || lower.endsWith(".elf"))) return;
+                              File dir = new File(getFilesDir(), "local-games");
+                              dir.mkdirs();
+                              File out = new File(dir, safeFileName(name));
+                              if (out.isFile() && size > 0 && out.length() == size) return;
+                              File tmp = new File(dir, safeFileName(name) + ".tmp");
+                              InputStream in = getContentResolver().openInputStream(uri);
+                              if (in == null) return;
+                              long written = 0;
+                              try {
+                                  FileOutputStream fos = new FileOutputStream(tmp);
+                                  try {
+                                      byte[] buf = new byte[1024 * 1024];
+                                      int n;
+                                      while ((n = in.read(buf)) > 0) {
+                                          fos.write(buf, 0, n);
+                                          written += n;
+                                      }
+                                  } finally { fos.close(); }
+                              } finally { in.close(); }
+                              if (written <= 0 || (size > 0 && written != size)) {
+                                  tmp.delete();
+                                  return;
+                              }
+                              if (out.exists() && !out.delete()) { tmp.delete(); return; }
+                              tmp.renameTo(out);
+                          } catch (Exception ignored) {}
+                      }
+                  }).start();
               }
 
               @Override
@@ -1576,6 +2198,9 @@ jobs:
                   if (nativePlayerLaunched) {
                       nativePlayerLaunched = false;
                       gamePlaying = false;
+                      /* The play session is over: release the
+                         play-in-place descriptor (v2.0.1). */
+                      closeDirectGameFd();
                       if (webView != null) {
                           webView.post(new Runnable() {
                               @Override public void run() {
@@ -2064,6 +2689,31 @@ jobs:
                       }
                       fileChooserCallback.onReceiveValue(results);
                       fileChooserCallback = null;
+                      /* v2.0.1: also keep a native-side copy of a
+                         picked PS2 game file, so an on-device add
+                         can play in place later (see
+                         keepLocalCopyOfPickedFile). */
+                      if (results != null && results.length > 0) {
+                          keepLocalCopyOfPickedFile(results[0]);
+                      }
+                  }
+                  if (requestCode == ROMS_FOLDER_REQUEST) {
+                      /* ROMs folder pick (v2.0.1): take the
+                         persistable read grant, remember the tree,
+                         and tell the page — it rescans right away,
+                         so the games appear without another tap. */
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                          Uri treeUri = data.getData();
+                          try {
+                              getContentResolver().takePersistableUriPermission(
+                                  treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                          } catch (Exception ignored) {}
+                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .putString(ROMS_FOLDER_URI_KEY, treeUri.toString()).apply();
+                          evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(true);");
+                      } else {
+                          evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(false);");
+                      }
                   }
               }
 
