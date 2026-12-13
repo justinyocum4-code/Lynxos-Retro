@@ -112,6 +112,16 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         private const val CORE_VERSION = "1"
         private const val BACK_HOLD_EXIT_MS = 500L
         private const val START_WATCHDOG_MS = 30_000L
+        // Core thread stack (v2.0.3): the whole post-init path runs
+        // on this thread — GS handler creation with its shader
+        // compiles, the first retro_run's VM reset + disc boot, and
+        // every frame's queued GS command execution. A default-size
+        // Java thread stack (~1 MB) is far smaller than the stack
+        // RetroArch gives this same core; a stack overflow there is
+        // a SIGSEGV inside the core with no Java trace — the
+        // v2.0.2 failure shape. 8 MB matches a normal Android main
+        // thread.
+        private const val CORE_THREAD_STACK_BYTES = 8L * 1024 * 1024
         private const val VIDEO_CHECK_MS = 5_000L
         // Audio queue cap (v1.4.11, from the N64 player): the
         // speaker should never fall behind the core (the core is
@@ -573,7 +583,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         // this thread, so cleanup must happen here too. Each step
         // updates loadStage (logged here, named by the watchdog)
         // so a hang is diagnosable by stage, not just by silence.
-        coreThread = Thread {
+        coreThread = Thread(null, Runnable {
             try {
                 setLoadStage("starting the player")
                 if (!nativeInit(this)) {
@@ -730,7 +740,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     Log.w(TAG, "native close failed", e)
                 }
             }
-        }
+        }, "lynxos-ps2-core", CORE_THREAD_STACK_BYTES)
         coreThread?.start()
         mainHandler.postDelayed(startWatchdog, START_WATCHDOG_MS)
     }

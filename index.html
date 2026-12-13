@@ -31,6 +31,13 @@
   .game-meta { display: block; font-size: 16px; color: #cccccc; }
   .game-tag { display: inline-block; font-size: 15px; color: #F5C518; border: 1px solid #F5C518; border-radius: 8px; padding: 2px 8px; margin-top: 8px; }
   .game-note { display: block; font-size: 16px; color: #ffcc66; margin-top: 6px; }
+  /* Cover art (v2.0.3): a square-ish art box at the top of each
+     card, title below it. Until art is downloaded the box is the
+     gold-and-black placeholder with the game's first letter —
+     never a broken-image icon. */
+  .game-cover { display: block; width: 100%; height: 190px; background: #000000; border: 2px solid #F5C518; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+  .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .cover-letter { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 64px; font-weight: bold; color: #F5C518; }
   .actions { margin: 20px 0; }
   /* TV side menu (v1.4.14, Fix 5): the Menu button is hidden on
      the tablet, where the top tabs stay. On TV the panel replaces
@@ -63,6 +70,8 @@
   body.tv .game-title { font-size: 32px; }
   body.tv .game-meta { font-size: 23px; }
   body.tv .game-tag { font-size: 21px; }
+  body.tv .game-cover { height: 300px; }
+  body.tv .cover-letter { font-size: 96px; }
   body.tv #syncStatus, body.tv .note { font-size: 23px; }
   body.tv #playerOutcomeLine { font-size: 23px; }
   body.tv input[type="text"], body.tv input[type="email"], body.tv input[type="password"], body.tv input[type="url"], body.tv select { max-width: 900px; font-size: 26px; }
@@ -736,7 +745,8 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'game-card';
-      btn.setAttribute('aria-label', 'Play ' + game.title + ', ' + systemLabel(game.system));
+      btn.setAttribute('aria-label', 'Play ' + game.title + ', ' + sourceTag(game));
+      btn.__game = game;
       var title = document.createElement('span');
       title.className = 'game-title';
       title.textContent = game.title;
@@ -755,6 +765,7 @@
         note.textContent = game.note;
         btn.appendChild(note);
       }
+      attachCover(btn, game);
       btn.addEventListener('click', function () { playGame(game); });
       li.appendChild(btn);
       if (game.source !== 'bundled') {
@@ -769,6 +780,129 @@
       list.appendChild(li);
     });
   }
+
+  // ---------- Cover art (v2.0.3) ----------
+  // A separate feature from the player: each PS2 card gets an art
+  // box on top with the title below it. The game is identified by
+  // the serial on its disc (the native side reads SYSTEM.CNF out
+  // of the image); the cover comes from GameTDB by serial, else
+  // from libretro-thumbnails by title, else the card keeps its
+  // gold-and-black placeholder. Downloads happen in the
+  // background through the native side, are cached on the device
+  // (filesDir/covers/), and are never announced per game — at
+  // most one summary line when some were fetched.
+
+  var coverSerials = {};
+  try { coverSerials = JSON.parse(localStorage.getItem('lr_cover_serials') || '{}') || {}; } catch (e) { coverSerials = {}; }
+  var coverSerialTried = {};
+  var coverRequested = {};
+  var coverFailed = {};
+  var coverFetchedCount = 0;
+  var coverAnnounced = false;
+  var coverAnnounceTimer = null;
+
+  function saveCoverSerials() {
+    try { localStorage.setItem('lr_cover_serials', JSON.stringify(coverSerials)); } catch (e) {}
+  }
+  function coverGameKey(game) {
+    return 'g:' + (game.id || game.title || '');
+  }
+  // libretro-thumbnails naming: these characters become _.
+  function libretroName(title) {
+    return String(title || '').replace(/[&*\/:`<>?\\|"]/g, '_');
+  }
+  function coverBridge() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.coverFileUrl && window.LynxosRetro.requestCover) return window.LynxosRetro;
+    } catch (e) {}
+    return null;
+  }
+
+  function showCover(span, url) {
+    span.innerHTML = '';
+    var img = document.createElement('img');
+    img.src = url;
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    span.appendChild(img);
+  }
+
+  // Build the art box for one card and start its art lookup. The
+  // box starts as the placeholder; updateCoverCard swaps the art
+  // in when a downloaded cover exists.
+  function attachCover(btn, game) {
+    if (!coverBridge()) return;
+    if (!game || game.system !== 'ps2') return;
+    var span = document.createElement('span');
+    span.className = 'game-cover';
+    span.setAttribute('aria-hidden', 'true');
+    var letter = document.createElement('span');
+    letter.className = 'cover-letter';
+    letter.textContent = (game.title || '?').charAt(0).toUpperCase();
+    span.appendChild(letter);
+    btn.insertBefore(span, btn.firstChild);
+    btn.__coverSpan = span;
+    updateCoverCard(btn);
+  }
+
+  // Idempotent: safe to re-run on every card whenever a download
+  // finishes. A card already showing art is left alone.
+  function updateCoverCard(btn) {
+    var bridge = coverBridge();
+    if (!bridge) return;
+    var game = btn.__game;
+    var span = btn.__coverSpan;
+    if (!game || !span || game.system !== 'ps2') return;
+    if (span.querySelector('img')) return;
+    var gk = coverGameKey(game);
+    var serial = coverSerials[gk] || '';
+    if (!serial && !coverSerialTried[gk]) {
+      coverSerialTried[gk] = true;
+      try { serial = bridge.readPs2Serial(game.title || '', game.fileName || '', game.docUri || '') || ''; } catch (e) { serial = ''; }
+      if (serial) { coverSerials[gk] = serial; saveCoverSerials(); }
+    }
+    var key = '';
+    var url = '';
+    if (serial && !coverFailed[serial]) {
+      key = serial;
+      url = 'https://art.gametdb.com/ps2/cover/US/' + serial + '.png';
+    } else {
+      var lname = libretroName(game.title);
+      key = 'title-' + lname;
+      if (coverFailed[key]) return;
+      url = 'https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation_2/master/Named_Boxarts/' + encodeURIComponent(lname + '.png');
+    }
+    span.setAttribute('data-cover-key', key);
+    var have = '';
+    try { have = bridge.coverFileUrl(key) || ''; } catch (e) {}
+    if (have) { showCover(span, have); return; }
+    if (!coverRequested[key]) {
+      coverRequested[key] = true;
+      try { bridge.requestCover(key, url); } catch (e) {}
+    }
+  }
+
+  // Native download results land here: swap the art in, and if
+  // this key failed, mark it so updateCoverCard falls through to
+  // the next source (serial -> title -> placeholder).
+  window.__coverResult = function (key, ok) {
+    if (ok) {
+      coverFetchedCount++;
+      if (!coverAnnounced) {
+        if (coverAnnounceTimer) clearTimeout(coverAnnounceTimer);
+        coverAnnounceTimer = setTimeout(function () {
+          coverAnnounced = true;
+          if (coverFetchedCount > 0) {
+            announce('Downloaded cover art for ' + coverFetchedCount + (coverFetchedCount === 1 ? ' game.' : ' games.'));
+          }
+        }, 2500);
+      }
+    } else {
+      coverFailed[key] = true;
+    }
+    var cards = document.querySelectorAll('.game-card');
+    for (var i = 0; i < cards.length; i++) updateCoverCard(cards[i]);
+  };
 
   // ---------- Local ROM storage (IndexedDB, for files added offline) ----------
 

@@ -96,6 +96,52 @@
  *      stage. The fix below mirrors the standalone app: after
  *      dlopen, hand the core our JavaVM through its own exported
  *      SetJavaVM entry point, before retro_init runs.
+ *
+ * v2.0.3 — the post-init SIGSEGV. The v2.0.2 retest got past core
+ * load (both init landmines cleared) and died with signal 11
+ * inside the core, on the game-load / graphics-startup path. The
+ * whole post-init path was audited against the SHIPPED binary
+ * (disassembly) and the core's source, with these results:
+ *  (a) Deferred context_reset is contract-clean: retro_load_game
+ *      in the binary touches no GL and never calls
+ *      get_current_framebuffer after SET_HW_RENDER (its remaining
+ *      calls are SET_HW_SHARED_CONTEXT and SET_VARIABLES), and
+ *      retro_context_reset does exactly CreateGSHandler-or-Reset.
+ *      Our order — context created inside SET_HW_RENDER,
+ *      context_reset right after retro_load_game returns — is
+ *      RetroArch's order.
+ *  (b) get_proc_address completeness is moot for this core: it
+ *      links libGLESv3 DIRECTLY (DT_NEEDED) and imports all 70 of
+ *      its GL functions through the PLT; the only HW-render
+ *      callback it ever invokes is get_current_framebuffer (in
+ *      GS InitializeImpl and FlipImpl, both null-checked). The
+ *      pre-warm lists were still completed to the core's full
+ *      import set, so any future driver gap fails cleanly.
+ *  (c) The HW-render struct the binary fills in matches what we
+ *      honour: OPENGLES3, version 3.2, depth=true, stencil=false,
+ *      bottom_left_origin=true, cache_context=false; our ES 3
+ *      context (Mali serves 3.2 for a version-3 request), depth-24
+ *      config and written-back callbacks are all as asked.
+ *  (d) The disc path is a stable app-private file (extract-once
+ *      cache copy), verified non-empty before the path-only
+ *      fullpath load; nothing deletes it during play.
+ *  (e) The core's sound handler (CSH_LibreAudio) is a trivially
+ *      safe buffered callback, driven from retro_run.
+ * What IS different from RetroArch, and remains as the prime
+ * suspect: the thread all of this runs on. Our core thread was a
+ * default-stack Java thread (~1 MB); RetroArch runs this core on
+ * a large-stack thread. GS creation compiles the core's shaders
+ * and the first retro_run performs the VM reset + disc boot plus
+ * a full frame of queued GS command execution, all on that one
+ * thread — a stack overflow there is a SIGSEGV inside the core
+ * with the faulting library reading exactly as reported. The
+ * Activity now creates the core thread with an 8 MB stack.
+ * Diagnostics hardened in the same build so a repeat can be
+ * named, not guessed at: the crash recorder writes the faulting
+ * PC resolved to library+offset (new "pc" line), breadcrumbs
+ * cover the run phase ("game starting" / "game running"), and
+ * MainActivity speaks ONE combined report — signal, load stage,
+ * last step, crash location — instead of the bare signal line.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -119,6 +165,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 #include <unwind.h>
 
@@ -376,6 +423,11 @@ static long g_fps_second;
  * producing video. */
 static volatile long g_video_cb_total;
 static volatile long g_frames_presented;
+/* v2.0.3: set once the first frame of a run is actually presented,
+ * so the crash breadcrumb can distinguish "died before/at the
+ * first frame" (last step "game starting") from "died while
+ * running" (last step "game running"). Reset at every core load. */
+static int g_run_step_recorded;
 
 /* Audio upcall back into Kotlin. The core thread is a Java thread, so
  * GetEnv normally succeeds; the attach path covers a core-spawned
@@ -586,7 +638,21 @@ static _Unwind_Reason_Code crash_unwind_cb(struct _Unwind_Context *ctx, void *ar
 }
 
 static void crash_handler(int sig, siginfo_t *info, void *ucontext) {
-    (void)ucontext;
+    /* v2.0.3: the faulting instruction pointer, taken from the
+     * signal context. si_addr (the "fault" line) is the DATA
+     * address a bad load/store touched — often ~0 — which cannot
+     * name the library that crashed. The PC can: resolved against
+     * the captured bases it is written as the "pc" line
+     * (library+offset), so the report names the faulting library,
+     * not just the signal. Reading uc_mcontext here is a plain
+     * memory read of the kernel-filled struct — no calls, safe
+     * enough for this handler's pragmatic rules. */
+    uintptr_t fault_pc = 0;
+#if defined(__aarch64__)
+    if (ucontext) fault_pc = (uintptr_t)((ucontext_t *)ucontext)->uc_mcontext.pc;
+#elif defined(__arm__)
+    if (ucontext) fault_pc = (uintptr_t)((ucontext_t *)ucontext)->uc_mcontext.arm_pc;
+#endif
     if (g_crash_handling) {
         /* A second signal while recording: die at once, no recursion. */
         signal(sig, SIG_DFL);
@@ -608,6 +674,28 @@ static void crash_handler(int sig, siginfo_t *info, void *ucontext) {
         crash_write_dec(info ? info->si_code : 0);
         crash_write_str("\nfault ");
         crash_write_hex(info ? (uintptr_t)info->si_addr : 0);
+        /* v2.0.3: the faulting library + offset (see above). An
+         * unmatched PC is written as a bare address — that itself
+         * is diagnostic (anonymous JIT code, or a stack guard
+         * page: a stack overflow's PC lands in a named library
+         * while its fault address sits at the stack edge). */
+        crash_write_str("\npc ");
+        if (fault_pc) {
+            int pc_found = 0;
+            for (int i = 0; i < g_crash_lib_count; i++) {
+                if (fault_pc >= g_crash_libs[i].start &&
+                    fault_pc < g_crash_libs[i].end) {
+                    crash_write_str(g_crash_libs[i].name);
+                    crash_write_str("+");
+                    crash_write_hex(fault_pc - g_crash_libs[i].start);
+                    pc_found = 1;
+                    break;
+                }
+            }
+            if (!pc_found) crash_write_hex(fault_pc);
+        } else {
+            crash_write_str("0x0");
+        }
         crash_write_str("\ncore ");
         crash_write_str(g_crash_core[0] ? g_crash_core : "(none)");
         /* v1.5.0 (N64 bridge): name the GLES version actually
@@ -931,6 +1019,17 @@ static uintptr_t lynxos_get_current_framebuffer(void) {
  * ES 2.0 / ES 3.0 core function, so a conformant driver resolves
  * them all; the Play! core's own extra entry points still resolve
  * lazily through lynxos_get_proc_address (which logs any miss).
+ *
+ * v2.0.3: the lists now also cover the Play! core's ENTIRE direct
+ * GL import set — all 70 gl* names in the shipped binary's dynamic
+ * symbol table (it links libGLESv3 directly; verified 2026-12-13
+ * against the v2.0.2 APK's core). glValidateProgram (ES 2.0),
+ * glVertexAttribIPointer and glRenderbufferStorageMultisample
+ * (both ES 3.0) were the three names the N64-derived lists missed.
+ * With them in, every GL entry point this core can call is
+ * pre-checked: a driver that cannot resolve one fails the load
+ * cleanly with the function's name instead of dying inside the
+ * core mid-frame.
  * Extension names (EXT/OES/KHR/...) are deliberately excluded:
  * eglGetProcAddress may legitimately return NULL for an unsupported
  * extension, and the cores check extensions themselves. ES 3.1/3.2
@@ -961,8 +1060,8 @@ static const char *PREWARM_SYMS_ES2[] = {
     "glTexParameterf", "glTexParameteri", "glTexSubImage2D", "glUniform1f",
     "glUniform1i", "glUniform1iv", "glUniform2f", "glUniform2i",
     "glUniform3f", "glUniform3fv", "glUniform4f", "glUniform4fv",
-    "glUniform4i", "glUseProgram", "glVertexAttrib1f", "glVertexAttrib4f",
-    "glVertexAttrib4fv", "glVertexAttribPointer", "glViewport"
+    "glUniform4i", "glUseProgram", "glValidateProgram", "glVertexAttrib1f",
+    "glVertexAttrib4f", "glVertexAttrib4fv", "glVertexAttribPointer", "glViewport"
 };
 
 static const char *PREWARM_SYMS_ES3[] = {
@@ -971,7 +1070,8 @@ static const char *PREWARM_SYMS_ES3[] = {
     "glFlushMappedBufferRange", "glGenVertexArrays", "glGetActiveUniformBlockiv", "glGetActiveUniformsiv",
     "glGetProgramBinary", "glGetStringi", "glGetUniformBlockIndex", "glGetUniformIndices",
     "glInvalidateFramebuffer", "glMapBufferRange", "glProgramBinary", "glProgramParameteri",
-    "glReadBuffer", "glTexStorage2D", "glUniformBlockBinding", "glUnmapBuffer"
+    "glReadBuffer", "glRenderbufferStorageMultisample", "glTexStorage2D", "glUniformBlockBinding",
+    "glUnmapBuffer", "glVertexAttribIPointer"
 };
 
 static bool prewarm_syms(const char **syms, size_t count) {
@@ -1509,6 +1609,7 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_video_cb_count = 0;
     g_video_cb_total = 0;
     g_frames_presented = 0;
+    g_run_step_recorded = 0;
     g_input_log_count = 0;
     g_missing_sym_count = 0;
     g_fps_frames = 0;
@@ -1814,6 +1915,12 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
              g_av.geometry.base_width, g_av.geometry.base_height,
              g_av.geometry.max_width, g_av.geometry.max_height);
     }
+    /* v2.0.3: from here on, everything happens inside retro_run
+     * (VM boot on the first call, then per-frame GS work). A crash
+     * after this step but before the first presented frame is a
+     * boot/first-frame crash; the RunFrame side upgrades the step
+     * to "game running" once a frame is really on screen. */
+    record_bridge_step("game starting");
     LOGI("game loaded: %s", g_game_path);
     return JNI_TRUE;
 }
@@ -1858,7 +1965,15 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeRunFrame(JNIEnv *env, job
     if (g_frame_ready) {
         pthread_mutex_lock(&g_gl_mutex);
         if (g_context != EGL_NO_CONTEXT && g_surface != EGL_NO_SURFACE) {
-            if (eglSwapBuffers(g_display, g_surface)) g_frames_presented++;
+            if (eglSwapBuffers(g_display, g_surface)) {
+                g_frames_presented++;
+                /* v2.0.3: the first frame is on screen — the run
+                 * phase is proven reached (see nativeLoadGame). */
+                if (g_frames_presented == 1 && !g_run_step_recorded) {
+                    g_run_step_recorded = 1;
+                    record_bridge_step("game running");
+                }
+            }
             else log_egl("eglSwapBuffers");
         }
         pthread_mutex_unlock(&g_gl_mutex);
