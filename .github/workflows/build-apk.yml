@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '1.6.0'
+        default: '2.0.0'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '47'
+        default: '50'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'All systems now use the native player — cleaner sound with no static and steady speed. Nintendo DS stays on the web player for now.'
+        default: 'Lynxos Retro is now a PlayStation 2 player: a new native PS2 player (Play! core) that also runs on the 32-bit TV. Other systems are removed from the menus; their games stay in your Drive library, hidden.'
 
 jobs:
   build:
@@ -106,6 +106,31 @@ jobs:
           done
           ls -la app/src/main/assets/native
 
+      - name: Fetch native PS2 core (64-bit)
+        run: |
+          mkdir -p app/src/main/assets/native/ps2/arm64-v8a
+          curl -sL --retry 3 --retry-delay 5 -o /tmp/play_arm64.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/play_libretro_android.so.zip"
+          unzip -t /tmp/play_arm64.zip
+          unzip -o -j /tmp/play_arm64.zip -d app/src/main/assets/native/ps2/arm64-v8a
+          sha256sum app/src/main/assets/native/ps2/arm64-v8a/play_libretro_android.so
+          ls -la app/src/main/assets/native/ps2/arm64-v8a
+
+      - name: Fetch native PS2 core (32-bit)
+        # The TV runs Android in 32-bit mode (armeabi-v7a), so the
+        # PS2 player needs the 32-bit Play! core too. Known and
+        # accepted: the buildbot's armeabi-v7a Play! core is a stale
+        # 2020 build (it has not been rebuilt since) — it is still
+        # the only 32-bit Play! core that exists. Same fetch pattern
+        # as every other core: retry, integrity check, log-only hash
+        # (nightly hashes are never pinned).
+        run: |
+          mkdir -p app/src/main/assets/native/ps2/armeabi-v7a
+          curl -sL --retry 3 --retry-delay 5 -o /tmp/play_arm32.zip "https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/play_libretro_android.so.zip"
+          unzip -t /tmp/play_arm32.zip
+          unzip -o -j /tmp/play_arm32.zip -d app/src/main/assets/native/ps2/armeabi-v7a
+          sha256sum app/src/main/assets/native/ps2/armeabi-v7a/play_libretro_android.so
+          ls -la app/src/main/assets/native/ps2/armeabi-v7a
+
       - name: Scaffold Android project
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
@@ -152,14 +177,24 @@ jobs:
             exit 1
           fi
           cp NativeN64PlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativeN64PlayerActivity.kt
+          if [ ! -f "NativePs2PlayerActivity.kt" ]; then
+            echo "ERROR: NativePs2PlayerActivity.kt is missing (native PS2 player source)."
+            exit 1
+          fi
+          cp NativePs2PlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativePs2PlayerActivity.kt
           if [ ! -f "lynxos_n64_jni.c" ]; then
             echo "ERROR: lynxos_n64_jni.c is missing (native N64 bridge source)."
             exit 1
           fi
           mkdir -p app/src/main/cpp
           cp lynxos_n64_jni.c app/src/main/cpp/lynxos_n64_jni.c
+          if [ ! -f "lynxos_ps2_jni.c" ]; then
+            echo "ERROR: lynxos_ps2_jni.c is missing (native PS2 bridge source)."
+            exit 1
+          fi
+          cp lynxos_ps2_jni.c app/src/main/cpp/lynxos_ps2_jni.c
           if [ ! -f "CMakeLists.txt" ]; then
-            echo "ERROR: CMakeLists.txt is missing (native N64 build)."
+            echo "ERROR: CMakeLists.txt is missing (native bridge build)."
             exit 1
           fi
           cp CMakeLists.txt app/src/main/cpp/CMakeLists.txt
@@ -255,6 +290,10 @@ jobs:
               packagingOptions {
                   jniLibs {
                       doNotStrip += "*/arm64-v8a/liblynxos_n64_jni.so"
+                      /* v2.0.0: the PS2 bridge ships for BOTH ABIs
+                         (the TV is 32-bit), so its pattern is not
+                         ABI-qualified. */
+                      doNotStrip += "*/liblynxos_ps2_jni.so"
                   }
               }
           }
@@ -307,6 +346,14 @@ jobs:
                        N64 games only. -->
                   <activity
                       android:name="com.lynxosretro.app.NativeN64PlayerActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+                  <!-- Native PlayStation 2 player (v2.0.0): real ARM
+                       code with the custom EGL bridge, launched from
+                       the library for PS2 games only. Works on the
+                       32-bit TV as well as 64-bit devices. -->
+                  <activity
+                      android:name="com.lynxosretro.app.NativePs2PlayerActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
                   <!-- Remote key service: sees the remote's app
@@ -600,6 +647,23 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* Audio diagnostics (v2.0.0): the PS2 player reports
+                 once a second — actual frame rate, underrun count,
+                 average batch size, sample rate. Static here on
+                 MainActivity (not on the LynxosBridge inner class)
+                 so the Kotlin player can call it as
+                 MainActivity.reportPs2AudioDiag. Same prefs-backed
+                 pattern as the N64/PS1 lines. */
+              private static final String PS2_AUDIO_DIAG_KEY = "lastPs2AudioDiag";
+              public static void reportPs2AudioDiag(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(PS2_AUDIO_DIAG_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Silent-death marker (v1.4.5): the player Activity
                  sets this when it launches; a clean exit or a
                  reported outcome clears it. If MainActivity comes
@@ -625,6 +689,13 @@ jobs:
                  shows and speaks again. */
               private static final String N64_CRASH_FILE = "n64-crash.txt";
               private static final String CRASH_DISMISSED_KEY = "n64CrashDismissed";
+              /* Crash recorder (v2.0.0): the PS2 bridge writes its
+                 crash report to filesDir/ps2-crash.txt, same
+                 fingerprint-dismissal pattern as the N64 file, with
+                 its own dismissed key so the two never mask each
+                 other. */
+              private static final String PS2_CRASH_FILE = "ps2-crash.txt";
+              private static final String CRASH_DISMISSED_PS2_KEY = "ps2CrashDismissed";
               private static final long PLAYER_MARKER_MAX_AGE_MS = 10L * 60L * 1000L;
               /* F3 (v1.4.8): the marker carries the core too, so the
                  Last-game line can name it ("parallel" / "mupen";
@@ -677,9 +748,12 @@ jobs:
                   } catch (Exception ignored) { return null; }
               }
               /* The marker carries the short system code ('n64' /
-                 'psx'); the page maps it the same way for display. */
+                 'psx' / 'ps2'); the page maps it the same way for
+                 display. */
               private static String systemDisplayName(String system) {
-                  return "n64".equals(system) ? "Nintendo 64" : "PlayStation";
+                  if ("n64".equals(system)) return "Nintendo 64";
+                  if ("ps2".equals(system)) return "PlayStation 2";
+                  return "PlayStation";
               }
               /* F5 (v1.4.7): visible record of a silent death, shown
                  as a line on the library screen until the next game
@@ -755,6 +829,30 @@ jobs:
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(CRASH_DISMISSED_KEY, fp).apply();
                       } catch (Exception ignored) {}
                   }
+                  /* Crash recorder (v2.0.0): the PS2 bridge's crash
+                     file, same pattern as the N64 one above, with
+                     its own dismissed fingerprint. The page reads
+                     both and shows whichever is newer. */
+                  @JavascriptInterface
+                  public String getLastPs2Crash() {
+                      try {
+                          File f = new File(getFilesDir(), PS2_CRASH_FILE);
+                          if (!f.exists() || f.length() == 0) return "";
+                          String fp = f.length() + "|" + f.lastModified();
+                          String dismissed = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(CRASH_DISMISSED_PS2_KEY, "");
+                          if (fp.equals(dismissed)) return "";
+                          return MainActivity.this.formatCrashSummary(f);
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastPs2Crash() {
+                      try {
+                          File f = new File(getFilesDir(), PS2_CRASH_FILE);
+                          if (!f.exists()) return;
+                          String fp = f.length() + "|" + f.lastModified();
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(CRASH_DISMISSED_PS2_KEY, fp).apply();
+                      } catch (Exception ignored) {}
+                  }
 
                   /* Audio diagnostics (v1.4.11): the N64 player
                      reports once a second via
@@ -798,6 +896,27 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(PS1_AUDIO_DIAG_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Audio diagnostics (v2.0.0): the PS2 player
+                     reports once a second via
+                     MainActivity.reportPs2AudioDiag (static, on
+                     MainActivity so the Kotlin player can call
+                     it); the page reads it here. Same prefs-backed
+                     pattern as the N64 line. */
+                  @JavascriptInterface
+                  public String getLastPs2AudioDiag() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(PS2_AUDIO_DIAG_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastPs2AudioDiag() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(PS2_AUDIO_DIAG_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -1006,6 +1125,13 @@ jobs:
                           nativeCore = "mupen";
                           i = new Intent(MainActivity.this, NativeN64PlayerActivity.class);
                           i.putExtra("core", "mupen");
+                      } else if ("ps2".equals(nativeSystem)) {
+                          /* v2.0.0: PS2 games go to the dedicated
+                             PS2 player (Play! core, custom GL
+                             bridge). It picks its core build by
+                             ABI itself, so no core/system extra is
+                             needed — just the file and title. */
+                          i = new Intent(MainActivity.this, NativePs2PlayerActivity.class);
                       } else {
                           i = new Intent(MainActivity.this, NativePlayerActivity.class);
                           /* v1.6.0: the native player picks its core
@@ -1492,8 +1618,11 @@ jobs:
                      cause the silent-death path would only guess
                      at. checkN64CrashReport sets crashReportSpoken,
                      and startClosedOutcome skips its own voice when
-                     that is set, so Justin hears one message. */
+                     that is set, so Justin hears one message. The
+                     PS2 check (v2.0.0) runs right after and speaks
+                     only if the N64 check did not. */
                   checkN64CrashReport();
+                  checkPs2CrashReport();
                   checkSilentPlayerDeath();
               }
 
@@ -1587,6 +1716,33 @@ jobs:
                       String text;
                       if (core != null && !core.isEmpty() && !"(none)".equals(core) && !"(unknown)".equals(core)) {
                           text = "Nintendo 64 closed because of a crash in the game code, signal " + sig + ".";
+                      } else {
+                          text = "The game closed because of a crash in the game code, signal " + sig + ".";
+                      }
+                      speakCrashSummary(text);
+                      crashReportSpoken = true;
+                  } catch (Exception ignored) {}
+              }
+
+              /* Crash recorder (v2.0.0): the PS2 bridge's crash
+                 report (filesDir/ps2-crash.txt), same pattern as
+                 checkN64CrashReport. It does NOT reset
+                 crashReportSpoken: the N64 check runs first and its
+                 spoken summary wins; this speaks only when the N64
+                 check stayed silent. */
+              private void checkPs2CrashReport() {
+                  try {
+                      if (crashReportSpoken) return;
+                      File f = new File(getFilesDir(), PS2_CRASH_FILE);
+                      if (!f.exists() || f.length() == 0) return;
+                      String fp = f.length() + "|" + f.lastModified();
+                      String dismissed = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(CRASH_DISMISSED_PS2_KEY, "");
+                      if (fp.equals(dismissed)) return;
+                      String core = readCrashField(f, "core ");
+                      int sig = readCrashSignal(f);
+                      String text;
+                      if (core != null && !core.isEmpty() && !"(none)".equals(core) && !"(unknown)".equals(core)) {
+                          text = "PlayStation 2 closed because of a crash in the game code, signal " + sig + ".";
                       } else {
                           text = "The game closed because of a crash in the game code, signal " + sig + ".";
                       }
@@ -2319,11 +2475,11 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build native N64 bridge (CMake)
+      - name: Build native bridges (CMake)
         # AGP names this task externalNativeBuildRelease (there is no
-        # buildCMakeRelease task): it compiles the C bridge so a
-        # native error fails here, fast, instead of inside the APK
-        # build below. assembleRelease would build it anyway.
+        # buildCMakeRelease task): it compiles the C bridges (N64 and
+        # PS2) so a native error fails here, fast, instead of inside
+        # the APK build below. assembleRelease would build it anyway.
         run: gradle :app:externalNativeBuildRelease
 
       - name: Build release APK (unsigned)
