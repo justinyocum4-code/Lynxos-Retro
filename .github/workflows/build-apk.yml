@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.1'
+        default: '2.0.2'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '51'
+        default: '52'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Fixes the PlayStation 2 player closing while loading the game core. New: pick one ROMs folder and every PlayStation 2 game in it is added automatically and plays right where it sits — no uploading, no downloading. Games added on this device also start in place.'
+        default: 'Fixes the PlayStation 2 player still closing while loading the game core: the core is now handed the app''s JavaVM before it starts, which its emulation thread needs to attach to. The ROMs folder and play-in-place behaviour from 2.0.1 are unchanged.'
 
 jobs:
   build:
