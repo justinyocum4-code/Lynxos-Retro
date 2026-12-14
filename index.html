@@ -6,40 +6,47 @@
 <title>Lynxos Retro</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin: 0; background: #000000; color: #ffffff; font-family: sans-serif; font-size: 18px; }
-  #lynxos-retro-app { max-width: 1100px; margin: 0 auto; padding: 16px; }
-  h1 { color: #F5C518; font-size: 36px; margin: 8px 0 4px 0; }
-  h2 { color: #F5C518; font-size: 26px; margin: 16px 0 8px 0; }
+  /* v2.1.4 makeover: the flat black-and-gold slabs are gone.
+     The background is a dark charcoal, cards sit on it as
+     softer dark panels with roomier spacing, text is near-
+     white with a muted gray for secondary lines, and gold is
+     an accent only — the thin line under the app name and the
+     outline of whatever is focused or selected. */
+  body { margin: 0; background: #1A1A1E; color: #F2F2F2; font-family: sans-serif; font-size: 18px; }
+  #lynxos-retro-app { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  h1 { color: #F2F2F2; font-size: 36px; margin: 8px 0 4px 0; border-bottom: 2px solid #F5C518; padding-bottom: 10px; }
+  h2 { color: #F2F2F2; font-size: 26px; margin: 16px 0 8px 0; }
   p { line-height: 1.5; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-  #syncStatus { color: #cccccc; font-size: 16px; margin: 4px 0 16px 0; }
-  .note { color: #cccccc; font-size: 16px; }
+  #syncStatus { color: #B8B8BE; font-size: 16px; margin: 4px 0 16px 0; }
+  .note { color: #B8B8BE; font-size: 16px; }
   .error { color: #ff8080; font-size: 17px; font-weight: bold; }
   .ok { color: #7dff8a; font-size: 17px; font-weight: bold; }
   #playerOutcomeLine { color: #F5C518; font-size: 17px; font-weight: bold; }
-  button { font-family: sans-serif; font-size: 20px; min-height: 56px; padding: 12px 18px; margin: 6px 6px 6px 0; border-radius: 12px; border: 2px solid #F5C518; background: #1a1a1a; color: #ffffff; cursor: pointer; }
+  button { font-family: sans-serif; font-size: 19px; min-height: 50px; padding: 10px 18px; margin: 6px 6px 6px 0; border-radius: 999px; border: 1px solid #3A3A41; background: #26262B; color: #F2F2F2; cursor: pointer; }
   button:focus, input:focus, select:focus { outline: 3px solid #F5C518; outline-offset: 2px; }
-  button:active { background: #333333; }
-  [role="tablist"] { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 16px 0; }
-  [role="tab"] { font-size: 18px; min-height: 52px; }
-  [role="tab"][aria-selected="true"] { background: #F5C518; color: #000000; font-weight: bold; }
-  #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  button:active { background: #33333A; }
+  [role="tablist"] { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px 0; }
+  [role="tab"] { font-size: 18px; min-height: 46px; padding: 8px 18px; border-radius: 999px; }
+  [role="tab"][aria-selected="true"] { background: #26262B; color: #F2F2F2; border: 2px solid #F5C518; font-weight: bold; }
+  #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   #gameList li { display: flex; flex-direction: column; }
   @media (min-width: 720px) {
     #gameList { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
   }
-  .game-card { display: block; width: 100%; flex: 1 1 auto; text-align: left; background: #141414; border: 2px solid #555555; border-radius: 12px; padding: 16px; margin: 0; min-height: 110px; }
+  .game-card { display: block; width: 100%; flex: 1 1 auto; text-align: left; background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 0; min-height: 110px; }
   .game-card:focus { border-color: #F5C518; outline: 3px solid #F5C518; outline-offset: 2px; }
-  .game-options { display: block; width: 100%; margin: 8px 0 0 0; min-height: 48px; font-size: 17px; border-color: #888888; }
-  .game-title { display: block; font-size: 22px; font-weight: bold; color: #ffffff; margin-bottom: 6px; }
-  .game-meta { display: block; font-size: 16px; color: #cccccc; }
-  .game-tag { display: inline-block; font-size: 15px; color: #F5C518; border: 1px solid #F5C518; border-radius: 8px; padding: 2px 8px; margin-top: 8px; }
+  .game-options { display: block; width: 100%; margin: 8px 0 0 0; min-height: 48px; font-size: 17px; border-color: #3A3A41; }
+  .game-title { display: block; font-size: 22px; font-weight: bold; color: #F2F2F2; margin-bottom: 6px; }
+  .game-meta { display: block; font-size: 16px; color: #B8B8BE; }
+  .game-tag { display: inline-block; font-size: 15px; color: #B8B8BE; border: 1px solid #3A3A41; border-radius: 999px; padding: 2px 10px; margin-top: 8px; }
   .game-note { display: block; font-size: 16px; color: #ffcc66; margin-top: 6px; }
   /* Cover art (v2.0.3, restored v2.1.0): an art box at the top
      of each card, title below it. Until art is downloaded the
-     box is the gold-and-black placeholder with the game's
-     first letter — never a broken-image icon. */
-  .game-cover { display: block; width: 100%; height: 170px; background: #000000; border: 2px solid #F5C518; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+     box is the placeholder — a gold first letter on dark gray
+     (v2.1.4; it was a gold slab on black) — never a
+     broken-image icon. */
+  .game-cover { display: block; width: 100%; height: 170px; background: #1A1A1E; border: 1px solid #3A3A41; border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
   .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
   .cover-letter { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 64px; font-weight: bold; color: #F5C518; }
   .actions { margin: 20px 0; }
@@ -47,16 +54,16 @@
      the tablet, where the top tabs stay. On TV the panel replaces
      the tabs and the Add / Sync / Account row. */
   #tvMenuBtn { display: none; }
-  #tvMenuPanel { position: fixed; left: 0; top: 0; bottom: 0; width: min(620px, 88vw); background: #000000; border-right: 3px solid #F5C518; z-index: 60; overflow-y: auto; padding: 28px; }
+  #tvMenuPanel { position: fixed; left: 0; top: 0; bottom: 0; width: min(620px, 88vw); background: #1A1A1E; border-right: 2px solid #3A3A41; z-index: 60; overflow-y: auto; padding: 28px; }
   #tvMenuPanel h2 { margin-top: 0; }
   #tvMenuList { list-style: none; margin: 0 0 16px 0; padding: 0; }
   #tvMenuList li { margin: 0 0 8px 0; }
   #tvMenuList button { display: block; width: 100%; text-align: left; margin: 0; }
-  #tvMenuList button[aria-current="true"] { background: #F5C518; color: #000000; font-weight: bold; }
+  #tvMenuList button[aria-current="true"] { background: #26262B; color: #F2F2F2; border: 2px solid #F5C518; font-weight: bold; }
   label { display: block; font-size: 19px; font-weight: bold; margin: 16px 0 6px 0; }
-  input[type="text"], input[type="email"], input[type="password"], input[type="url"], select { width: 100%; max-width: 560px; font-size: 19px; padding: 12px; border-radius: 10px; border: 2px solid #888888; background: #1a1a1a; color: #ffffff; }
-  input[type="file"] { font-size: 18px; color: #ffffff; }
-  #game { width: 100%; height: 72vh; min-height: 420px; background: #000000; border: 2px solid #F5C518; border-radius: 12px; margin-top: 12px; }
+  input[type="text"], input[type="email"], input[type="password"], input[type="url"], select { width: 100%; max-width: 560px; font-size: 19px; padding: 12px; border-radius: 10px; border: 1px solid #3A3A41; background: #26262B; color: #F2F2F2; }
+  input[type="file"] { font-size: 18px; color: #F2F2F2; }
+  #game { width: 100%; height: 72vh; min-height: 420px; background: #000000; border: 1px solid #3A3A41; border-radius: 12px; margin-top: 12px; }
   #game canvas { max-width: 100%; }
   .tv-only { display: none; }
   /* TV (big-screen) layout: applied when the app adds class "tv" to body. */
@@ -70,7 +77,7 @@
   body.tv #gameList { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 22px; }
   body.tv .game-card { min-height: 170px; padding: 26px; }
   body.tv .game-options { min-height: 64px; font-size: 24px; }
-  body.tv .game-card:focus { background: #2b2b00; }
+  body.tv .game-card:focus { background: #33333A; }
   body.tv .game-title { font-size: 32px; }
   body.tv .game-meta { font-size: 23px; }
   body.tv .game-tag { font-size: 21px; }
@@ -234,7 +241,8 @@
     { id: 'segaGG', label: 'Game Gear', core: 'segaGG' },
     { id: 'atari2600', label: 'Atari 2600', core: 'atari2600' },
     { id: 'nds', label: 'Nintendo DS', core: 'nds' },
-    { id: 'psx', label: 'PlayStation', core: 'psx' }
+    { id: 'psx', label: 'PlayStation', core: 'psx' },
+    { id: 'n64', label: 'Nintendo 64', core: 'n64' }
   ];
 
   function systemLabel(id) {
@@ -697,7 +705,9 @@
   // Justin's call — is hidden in its place. Their games stay
   // in Drive and in library.json, hidden here, so they can
   // come back.
-  var REMOVED_SYSTEMS = ['n64', 'ps2'];
+  // v2.1.4: Nintendo 64 is back at Justin's order — only
+  // PlayStation 2 stays hidden.
+  var REMOVED_SYSTEMS = ['ps2'];
   function filteredGames() {
     var visible = allGames().filter(function (g) { return REMOVED_SYSTEMS.indexOf(g.system) === -1; });
     if (currentTab === 'all') return visible;
@@ -771,10 +781,19 @@
   // libretro-thumbnails by title — one thumbnail repo per
   // system (every repo name below verified against the
   // libretro-thumbnails project) — else the card keeps its
-  // gold-and-black placeholder. Downloads happen in the
-  // background through the native side, are cached on the
-  // device (filesDir/covers/), and are never announced per
-  // game — at most one summary line when some were fetched.
+  // placeholder. Downloads happen in the background through
+  // the native side, are cached on the device
+  // (filesDir/covers/), and are never announced per game — at
+  // most one summary line when some were fetched.
+  // v2.1.4: the primary lookup is the catalog's own file list
+  // for the system, fetched once through the native side and
+  // kept on the device (filesDir/cover-lists/); the native
+  // side matches the game's title against the list with
+  // punctuation ignored and returns the exact file name, so a
+  // spelling that differs only in punctuation is named, not
+  // guessed. The v2.1.2 variant cascade below remains as the
+  // fallback — while the list is still on its way, and for any
+  // game the list cannot name.
   // (The v2.0.x serial -> GameTDB step is NOT carried over:
   // readPs2Serial was PS2-player machinery. Title-only lookup
   // is what the other systems always used as their fallback.)
@@ -790,7 +809,8 @@
     segaMS: 'Sega_-_Master_System_-_Mark_III',
     segaGG: 'Sega_-_Game_Gear',
     atari2600: 'Atari_-_2600',
-    nds: 'Nintendo_-_Nintendo_DS'
+    nds: 'Nintendo_-_Nintendo_DS',
+    n64: 'Nintendo_-_Nintendo_64'
   };
   var coverRequested = {};
   var coverFailed = {};
@@ -799,6 +819,19 @@
   var coverFetchedCount = 0;
   var coverAnnounced = false;
   var coverAnnounceTimer = null;
+  // v2.1.4: the catalog's own name list, per system. The list is
+  // fetched once (native side), kept on the device, and matched
+  // with punctuation ignored, so a game whose catalog spelling
+  // differs only in punctuation ("Super Punch-Out!!") is named
+  // exactly instead of guessed at. coverListTried / coverListFailed
+  // track the list-match attempt per key; coverCascadeStarted
+  // keeps the failure walk from running the variant cascade
+  // twice for one key.
+  var coverListsReady = {};
+  var coverListsAsked = {};
+  var coverListTried = {};
+  var coverListFailed = {};
+  var coverCascadeStarted = {};
 
   // libretro-thumbnails naming: these characters become _.
   function libretroName(title) {
@@ -837,6 +870,43 @@
       if (window.LynxosRetro && window.LynxosRetro.coverFileUrl && window.LynxosRetro.requestCover) return window.LynxosRetro;
     } catch (e) {}
     return null;
+  }
+  // The list half of the bridge is checked separately, so an
+  // older app without it simply keeps using the variant cascade.
+  function coverListBridge() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.requestCoverList &&
+          window.LynxosRetro.coverListReady && window.LynxosRetro.coverMatchName) return window.LynxosRetro;
+    } catch (e) {}
+    return null;
+  }
+  function coverListIsReady(system) {
+    if (coverListsReady[system]) return true;
+    var lb = coverListBridge();
+    if (!lb) return false;
+    try {
+      if (lb.coverListReady(COVER_REPOS[system])) { coverListsReady[system] = true; return true; }
+    } catch (e) {}
+    return false;
+  }
+  // Kick the one-time list fetch for a system (the native side
+  // keeps the list on the device; this is asked at most once
+  // per system per session, and the answer lands in
+  // __coverListResult).
+  function ensureCoverList(system) {
+    if (coverListsReady[system] || coverListsAsked[system]) return;
+    var lb = coverListBridge();
+    if (!lb) return;
+    if (coverListIsReady(system)) return;
+    coverListsAsked[system] = true;
+    try { lb.requestCoverList(system, COVER_REPOS[system]); } catch (e) {}
+  }
+  // The exact catalog file stem the list names for this game,
+  // or '' when the list has no match (or is not usable).
+  function coverListMatch(system, title) {
+    var lb = coverListBridge();
+    if (!lb) return '';
+    try { return lb.coverMatchName(COVER_REPOS[system], title) || ''; } catch (e) { return ''; }
   }
 
   function showCover(span, url) {
@@ -884,8 +954,26 @@
     if (have) { showCover(span, have); return; }
     if (!coverRequested[key]) {
       coverRequested[key] = true;
-      coverKeys[key] = { system: game.system, lname: lname };
+      coverKeys[key] = { system: game.system, lname: lname, title: game.title };
       coverVariantIndex[key] = 0;
+      // v2.1.4 primary: the catalog's own name list. When the
+      // list is already on the device and names this game, that
+      // exact name is requested first and the variant cascade
+      // never runs for the key. When the list is still on its
+      // way, the cascade starts as before and the list match is
+      // tried later if the cascade runs out (see __coverResult
+      // and __coverListResult).
+      if (coverListBridge() && coverListIsReady(game.system)) {
+        coverListTried[key] = true;
+        var match = coverListMatch(game.system, game.title);
+        if (match) {
+          try { bridge.requestCover(key, coverUrl(game.system, match)); } catch (e) {}
+          return;
+        }
+      } else if (coverListBridge()) {
+        ensureCoverList(game.system);
+      }
+      coverCascadeStarted[key] = true;
       try { bridge.requestCover(key, coverUrl(game.system, coverNameVariants(lname)[0])); } catch (e) {}
     }
   }
@@ -903,18 +991,71 @@
         }, 2500);
       }
     } else {
-      // v2.1.2: one failed name is not a failed cover — walk the
-      // catalog's name variants for this key and only give up
-      // when the last one has failed too.
       var info = coverKeys[key];
-      var variants = info ? coverNameVariants(info.lname) : [];
-      var next = (coverVariantIndex[key] || 0) + 1;
       var bridge = coverBridge();
-      if (info && bridge && next < variants.length) {
-        coverVariantIndex[key] = next;
-        try { bridge.requestCover(key, coverUrl(info.system, variants[next])); } catch (e) {}
-      } else {
-        coverFailed[key] = true;
+      var handled = false;
+      if (info && bridge && coverListTried[key] && !coverListFailed[key]) {
+        // The list-match request itself failed. If the variant
+        // cascade has not run for this key yet, it runs now;
+        // if it already ran (the list match was the last
+        // resort), the key is done.
+        coverListFailed[key] = true;
+        if (!coverCascadeStarted[key]) {
+          coverCascadeStarted[key] = true;
+          coverVariantIndex[key] = 0;
+          try { bridge.requestCover(key, coverUrl(info.system, coverNameVariants(info.lname)[0])); handled = true; } catch (e) {}
+        } else {
+          coverFailed[key] = true;
+          handled = true;
+        }
+      }
+      if (!handled && info && bridge && !coverListTried[key] && coverListIsReady(info.system)) {
+        // The cascade is about to run out of names and the
+        // catalog list has landed in the meantime: the list
+        // match gets its turn before the key is given up on.
+        var allVariants = coverNameVariants(info.lname);
+        if (((coverVariantIndex[key] || 0) + 1) >= allVariants.length) {
+          coverListTried[key] = true;
+          var lateMatch = coverListMatch(info.system, info.title);
+          if (lateMatch) {
+            try { bridge.requestCover(key, coverUrl(info.system, lateMatch)); handled = true; } catch (e) {}
+          }
+        }
+      }
+      if (!handled) {
+        // v2.1.2: one failed name is not a failed cover — walk
+        // the catalog's name variants for this key and only
+        // give up when the last one has failed too.
+        var variants = info ? coverNameVariants(info.lname) : [];
+        var next = (coverVariantIndex[key] || 0) + 1;
+        if (info && bridge && next < variants.length) {
+          coverVariantIndex[key] = next;
+          try { bridge.requestCover(key, coverUrl(info.system, variants[next])); } catch (e) {}
+        } else {
+          coverFailed[key] = true;
+        }
+      }
+    }
+    var cards = document.querySelectorAll('.game-card');
+    for (var i = 0; i < cards.length; i++) updateCoverCard(cards[i]);
+  };
+
+  // Called by the app when a system's catalog name list has
+  // been fetched and saved (or was already on the device).
+  // Keys for that system that had already given up get a fresh
+  // start, so the list can name their games exactly; every card
+  // is then re-checked, as when a cover lands.
+  window.__coverListResult = function (system, ok) {
+    if (ok) {
+      coverListsReady[system] = true;
+      for (var k in coverFailed) {
+        if (coverKeys[k] && coverKeys[k].system === system) {
+          delete coverFailed[k];
+          delete coverRequested[k];
+          delete coverListTried[k];
+          delete coverListFailed[k];
+          delete coverCascadeStarted[k];
+        }
       }
     }
     var cards = document.querySelectorAll('.game-card');
@@ -952,6 +1093,7 @@
       case 'gg': return 'segaGG';
       case 'a26': return 'atari2600';
       case 'cue': case 'chd': case 'pbp': case 'iso': case 'img': return 'psx';
+      case 'z64': case 'n64': case 'v64': return 'n64';
       default: return null;
     }
   }
@@ -1061,14 +1203,32 @@
   };
 
   // Called by the app when a direct (in-place) launch resolves.
-  // Success needs nothing — the player is in front, and its own
-  // outcome reporting takes over from there. Failure puts the
-  // library back with the real reason, in the copyable outcome
-  // line and spoken both ways, like every other failed start.
+  // On success the native side names the route it took (in
+  // place / saved copy / fresh copy / link) and the route is
+  // written, as text only, into the copyable outcome line, so
+  // when Justin is back at the library he can see which way the
+  // game started — a game that starts preparing again is
+  // visibly different from one that went straight in. The
+  // player is in front by then, and its own outcome reporting
+  // takes over from there. Failure puts the library back with
+  // the real reason, in the copyable outcome line and spoken
+  // both ways, like every other failed start.
   window.__directPlayResult = function (ok, reason) {
     var game = directPlayGame;
     directPlayGame = null;
-    if (ok || !game) return;
+    if (!game) return;
+    if (ok) {
+      var routeText = '';
+      if (reason === 'in place') routeText = game.title + ' started right from your ROMs folder.';
+      else if (reason === 'saved copy') routeText = game.title + ' started from the copy saved in the app.';
+      else if (reason === 'fresh copy') routeText = game.title + ' started from a fresh copy made in the app.';
+      else if (reason === 'link') routeText = game.title + ' started through a direct link to your ROMs folder.';
+      if (routeText) {
+        var rline = $('playerOutcomeLine');
+        if (rline) { rline.textContent = routeText; rline.hidden = false; }
+      }
+      return;
+    }
     setPlayingBridge(false);
     var text = 'Could not start ' + game.title + '. ' + (reason || '');
     $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
@@ -1215,6 +1375,16 @@
       setPlayingBridge(true);
       $('nowPlaying').textContent = 'Loading ' + game.title + '…';
       announce('Loading ' + game.title + ' on the native player. ' + controlSummary('n64'));
+      // Play in place (v2.1.4): a ROMs-folder Nintendo 64 game
+      // starts from its real file, exactly like the folder games
+      // in the PlayStation branch above — without this check a
+      // folder N64 game would fall into the export path, which
+      // has no file to send for it.
+      if (game.source === 'folder' &&
+          window.LynxosRetro && window.LynxosRetro.playFolderGame) {
+        playFolderGameDirect(game);
+        return;
+      }
       // Extract-once cache: same as PlayStation above — a game that
       // already played starts straight from the saved copy.
       try {
