@@ -124,7 +124,6 @@
       <button type="button" id="accountBtn">Account</button>
     </div>
     <p class="note">Controls: hold the remote sideways, top to the left. The D-pad moves: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is A, channel down is B. Tap OK for Start and pause. Tap Back to roll. Hold Back and press OK for Y, channel up for L, channel down for R. Double tap channel down to hold run on or off. PlayStation: channel up is Cross, channel down is Circle, tap Back is Triangle, hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad. Quick save is 1, quick load is 2.</p>
-    <p class="note">The games included here are free homebrew and public-domain games, released free by their authors. No commercial games are included.</p>
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
@@ -255,23 +254,8 @@
     return NATIVE_2D_SYSTEMS.indexOf(system) !== -1;
   }
 
-  // The 12 bundled games — all free homebrew / public domain, verified.
-  // genmddj is a Mega Drive music tracker, NOT a game; it is labelled
-  // honestly as one wherever it appears.
-  var BUNDLED = [
-    { id: 'thwaite', title: 'Thwaite', system: 'nes', author: 'Damian Yerrick', file: 'assets/roms/thwaite.nes', source: 'bundled' },
-    { id: 'croom', title: 'Concentration Room', system: 'nes', author: 'Damian Yerrick', file: 'assets/roms/croom.nes', source: 'bundled' },
-    { id: 'nova', title: 'Nova the Squirrel', system: 'nes', author: 'NovaSquirrel', file: 'assets/roms/nova.nes', source: 'bundled' },
-    { id: 'libbet', title: 'Libbet and the Magic Floor', system: 'gb', author: 'Damian Yerrick', file: 'assets/roms/libbet.gb', source: 'bundled' },
-    { id: 'ucity', title: 'uCity', system: 'gbc', author: 'AntonioND', file: 'assets/roms/ucity.gbc', source: 'bundled' },
-    { id: 'cascade7', title: 'CASCADE7', system: 'gba', author: 'mick-schroeder', file: 'assets/roms/CASCADE7.gba', source: 'bundled' },
-    { id: 'bossgaiden', title: 'Super Boss Gaiden', system: 'snes', author: 'Dieter von Laser', file: 'assets/roms/SuperBossGaiden.sfc', source: 'bundled' },
-    { id: 'platform-explorer', title: 'Platform Explorer', system: 'segaMS', author: 'Steven Boland', file: 'assets/roms/PlatformExplorer-1.0.sms', source: 'bundled' },
-    { id: 'genmddj', title: 'genmddj', system: 'segaMD', author: 'little-scale', file: 'assets/roms/genmddj-v0.17.bin', source: 'bundled', note: 'Mega Drive music tracker, not a game' },
-    { id: 'firefly', title: 'FIREFLY', system: 'atari2600', author: 'retroromrunner', file: 'assets/roms/firefly.bin', source: 'bundled' },
-    { id: 'pong-oman', title: 'Pong by Oman', system: 'n64', author: 'Oman (public domain)', file: 'assets/roms/pong-oman.z64', source: 'bundled' },
-    { id: 'negative-space', title: 'Negative Space', system: 'nds', author: 'beyondds', file: 'assets/roms/NegativeSpace.nds', source: 'bundled' }
-  ];
+  // v2.1.1: no games are pre-installed. The library shows only the
+  // games synced from Drive and the games added on this device.
 
   // ---------- State ----------
 
@@ -697,8 +681,8 @@
 
   function allGames() {
     // Synced games first (newest first), then games added on this
-    // device (newest first), then the bundled games.
-    return syncedGames.concat(localGames).concat(BUNDLED);
+    // device (newest first). Nothing is pre-installed.
+    return syncedGames.concat(localGames);
   }
   // v1.5.1: Nintendo 64 was removed from the menu at Justin's
   // request (Nov 27, 2026) — its native player never worked
@@ -717,8 +701,7 @@
   function sourceTag(game) {
     if (game.source === 'synced') return 'Synced';
     if (game.source === 'local') return 'On this device';
-    if (game.note) return 'Music tracker';
-    return 'Included';
+    return 'On this device';
   }
 
   function renderList() {
@@ -730,7 +713,7 @@
     if (games.length === 0) {
       empty.hidden = false;
       empty.textContent = currentTab === 'segaGG'
-        ? 'No Game Gear games included yet — add your own.'
+        ? 'No Game Gear games yet — add your own.'
         : 'No games in this system yet — add your own.';
     } else {
       empty.hidden = true;
@@ -764,15 +747,13 @@
       attachCover(btn, game);
       btn.addEventListener('click', function () { playGame(game); });
       li.appendChild(btn);
-      if (game.source !== 'bundled') {
-        var opt = document.createElement('button');
-        opt.type = 'button';
-        opt.className = 'game-options';
-        opt.setAttribute('aria-label', 'Options for ' + game.title);
-        opt.textContent = 'Options';
-        opt.addEventListener('click', function () { openEdit(game); });
-        li.appendChild(opt);
-      }
+      var opt = document.createElement('button');
+      opt.type = 'button';
+      opt.className = 'game-options';
+      opt.setAttribute('aria-label', 'Options for ' + game.title);
+      opt.textContent = 'Options';
+      opt.addEventListener('click', function () { openEdit(game); });
+      li.appendChild(opt);
       list.appendChild(li);
     });
   }
@@ -1151,7 +1132,7 @@
   // a settings screen.
   function cloudCacheKey(storagePath) { return 'cloud:' + storagePath; }
 
-  // Returns a playable URL for a game: a bundled file path, a remote
+  // Returns a playable URL for a game: a local file path, a remote
   // link, a downloaded cloud file, or a locally stored file.
   function resolveGameUrl(game, onProgress) {
     if (game.file) return Promise.resolve(game.file);
@@ -1344,7 +1325,7 @@
     });
   }
 
-  // Load a bundled local file with XMLHttpRequest, not fetch():
+  // Load a local file with XMLHttpRequest, not fetch():
   // fetch() for file:// assets is unproven in this WebView, while
   // XHR from a file:// page is the mechanism that has always worked
   // here. Same failure contract as the old loader: reject with a
@@ -2313,7 +2294,7 @@
   function updateSyncStatus() {
     var el = $('syncStatus');
     if (!syncConfigured) {
-      el.textContent = 'Cloud sync is not set up yet — the games included in the app work offline.';
+      el.textContent = 'Cloud sync is not set up yet — games you add on this device work offline.';
     } else if (currentUser) {
       el.textContent = 'Signed in with Google as ' + currentUser.email + ' — your library syncs through Google Drive.';
     } else {
@@ -2332,7 +2313,7 @@
   function updateAccountStatus(msg, kind) {
     var el = $('accountStatus');
     if (msg) setStatus(el, msg, kind);
-    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. The app works offline with the games included.', '');
+    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. Games you add on this device work offline.', '');
     else if (currentUser) setStatus(el, 'Signed in with Google as ' + currentUser.email + '.', 'ok');
     else setStatus(el, 'Not signed in.', '');
   }
@@ -3650,7 +3631,7 @@
     // back up, sync the library, and move any old-cloud games over.
     refreshSession();
 
-    announce('Lynxos Retro. ' + BUNDLED.length + ' games included.');
+    announce('Lynxos Retro.');
   }
 
   if (document.readyState === 'loading') {
