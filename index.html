@@ -410,9 +410,12 @@
     if (kind === 'failed') head = 'Could not start' + sysPart + '.';
     else if (kind === 'closed') head = 'The game closed unexpectedly.';
     else if (kind === 'hang') head = 'The game stopped responding.';
+    // v2.1.8: a deliberate exit while the game was still
+    // loading — the reason is the whole sentence, no head.
+    else if (kind === 'closedloading') head = '';
     else head = 'The game stopped.';
     var text = head;
-    if (reason) text += ' ' + reason;
+    if (reason) text = head ? head + ' ' + reason : reason;
     else text += ' Try it again.';
     var line = $('playerOutcomeLine');
     if (line) { line.textContent = text; line.hidden = false; }
@@ -1202,9 +1205,11 @@
 
   // Which system a folder file belongs to, from its extension —
   // the same per-system extension lists pickNativeFiles uses.
-  // A .bin no .cue claimed is read as a Genesis game (the same
-  // call Lemuroid makes); a lone PlayStation .bin without its
-  // .cue cannot be told apart from one, the one known miss.
+  // A .bin no .cue claimed is read as a Genesis game here (the
+  // same call Lemuroid makes), but since v2.1.8 the native scan
+  // speaks first for the .bins it can tell apart: one whose
+  // size marks it as a CD disc image arrives with its system
+  // already named, and __romsScanResult prefers that.
   function folderSystemForExt(ext) {
     switch (ext) {
       case 'nes': return 'nes';
@@ -1286,6 +1291,15 @@
     var res = null;
     try { res = JSON.parse(jsonStr); } catch (e) {}
     if (!res || !res.ok) {
+      // v2.1.8: a failed scan is written on the library screen
+      // too, loud or quiet — a quiet failure at startup used to
+      // leave the old listing in place with no sign anything
+      // was wrong. The spoken announcement stays loud-only.
+      var errLine = $('scanWarnings');
+      if (errLine) {
+        errLine.textContent = (res && res.error) ? res.error : 'The ROMs folder scan failed.';
+        errLine.hidden = false;
+      }
       if (folderScanLoud && res && res.error) announce(res.error);
       folderScanLoud = false;
       return;
@@ -1298,7 +1312,10 @@
     var added = 0;
     var fresh = [];
     (res.games || []).forEach(function (g) {
-      var sys = folderSystemForExt(g.ext || '');
+      // v2.1.8: the scan itself names the system when it has
+      // made the call (a lone .bin it recognised as a CD disc
+      // image); the extension table is the fallback.
+      var sys = g.system || folderSystemForExt(g.ext || '');
       if (!sys) return;
       var isNew = !oldTitles.hasOwnProperty(g.docUri);
       if (isNew) added++;
@@ -1322,11 +1339,16 @@
     // v2.1.7: scan warnings (a disc sheet whose file could not
     // be matched) are shown as text on the library screen —
     // never silently, and a clean rescan clears them.
-    var warnings = res.warnings || [];
+    // v2.1.8: the list is a general notes list now — warnings
+    // plus the scan's explanations of its own judgment calls
+    // (a disc file found in a different folder, a lone .bin
+    // filed as a CD disc image). Same line, same rule: shown
+    // as text, replaced by every new scan.
+    var notes = res.notes || res.warnings || [];
     var warnLine = $('scanWarnings');
     if (warnLine) {
-      if (warnings.length) {
-        warnLine.textContent = warnings.join(' ');
+      if (notes.length) {
+        warnLine.textContent = notes.join(' ');
         warnLine.hidden = false;
       } else {
         warnLine.textContent = '';
@@ -1336,7 +1358,7 @@
     if (folderScanLoud) {
       announce('Found ' + fresh.length + (fresh.length === 1 ? ' game' : ' games') +
         ' in your ROMs folder' + (added > 0 ? ', ' + added + ' new.' : '.'));
-      if (warnings.length) announce(warnings.join(' '));
+      if (notes.length) announce(notes.join(' '));
     }
     folderScanLoud = false;
   };
