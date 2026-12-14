@@ -336,12 +336,18 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    // Set the first time any outcome is reported (v2.1.8):
+    // finishPlayer reads it to leave a line for a game closed
+    // while it was still loading, without ever reporting twice.
+    private val outcomeReported = AtomicBoolean(false)
+
     /** Report this player's outcome back to MainActivity so the page
      * can show it as text when the player closes. Soft outcomes
      * (the video warning) only stick when nothing is set yet; hard
      * ones (failures, stops, hangs) overwrite. MainActivity owns
      * the rule; this just forwards. */
     private fun reportOutcome(kind: String, reason: String, hard: Boolean) {
+        outcomeReported.set(true)
         try { MainActivity.reportPlayerOutcome(gameSystem, kind, reason, hard) } catch (e: Exception) {
             Log.w(TAG, "report outcome failed", e)
         }
@@ -1509,6 +1515,19 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun finishPlayer() {
         if (closed.getAndSet(true)) return
         mainHandler.removeCallbacks(finishPlayerRunnable)
+        // v2.1.8: a deliberate exit while the game is still
+        // loading used to leave no trace at all — the marker
+        // below was cleared and nothing was ever reported, so
+        // the library came back in silence. If no outcome has
+        // gone out yet and the load never reached "running",
+        // report the close first, naming the stage it stopped
+        // in, through the usual outcome path. A game that was
+        // running exits silently, exactly as before, and an
+        // outcome already reported (failure, hang, stop) is
+        // never doubled.
+        if (!outcomeReported.get() && !running.get() && loadStage != "running") {
+            reportOutcome("closedloading", "The game was closed while it was still $loadStage.", hard = true)
+        }
         // A deliberate exit (or a reported failure, whose outcome is
         // already recorded): clear the launch marker so MainActivity
         // does not announce this return as a silent crash.
