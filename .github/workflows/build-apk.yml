@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.2'
+        default: '2.1.3'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '64'
+        default: '65'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Cover art now loads under the catalog''s full names, and the Pick ROMs folder button is back: pick a folder once and the app scans it for games every time it starts.'
+        default: 'New touch gamepads: smaller, see-through pads shaped like real controllers, with colored buttons. The how-to-play directions paragraph is removed.'
 
 jobs:
   build:
