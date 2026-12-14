@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.16'
+        default: '2.1.17'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '78'
+        default: '79'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Sega sound: the engine''s volume settings are now answered explicitly, so Genesis games play with sound.'
+        default: 'The TV library is rebuilt Lemuroid-style: games in rows by console, focus that never gets lost, and a clean screen with the reports tucked into the menu.'
 
 jobs:
   build:
