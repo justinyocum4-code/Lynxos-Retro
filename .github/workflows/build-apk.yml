@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.5'
+        default: '2.0.6'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '55'
+        default: '56'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Fixes PlayStation 2 games from your ROMs folder failing to start with "the game file could not be read": the app now proves it can actually open a game before handing it to the player, and when one way of opening is refused it automatically tries the next way in the same tap — including reading through the folder permission you granted. When a game cannot start, the report now says in plain words what went wrong and which way the game was opened. Game reports are back on the library screen as copyable text: the app itself now saves the report the moment a game fails, and the library screen shows it when you come back, the way it worked before. Cover art, the card grid, the ROMs folder and play-in-place are otherwise unchanged.'
+        default: 'PlayStation 2 games now fill the screen. The player runs in landscape and the picture is scaled to fill the screen while keeping its proper shape, with black bars only where the shape needs them, instead of sitting small in the bottom-left corner. The touch buttons are laid out for landscape and no longer overlap, and the Select and Start labels stay whole. An old game report no longer reappears after a game starts successfully. Cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
 
 jobs:
   build:
@@ -352,10 +352,14 @@ jobs:
                   <!-- Native PlayStation 2 player (v2.0.0): real ARM
                        code with the custom EGL bridge, launched from
                        the library for PS2 games only. Works on the
-                       32-bit TV as well as 64-bit devices. -->
+                       32-bit TV as well as 64-bit devices. Landscape
+                       is forced (v2.0.6): PS2 games are landscape
+                       pictures, and in portrait the touch controls
+                       overlapped each other. -->
                   <activity
                       android:name="com.lynxosretro.app.NativePs2PlayerActivity"
                       android:exported="false"
+                      android:screenOrientation="landscape"
                       android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
                   <!-- Remote key service: sees the remote's app
                        buttons (YouTube, Netflix, ...) before the
