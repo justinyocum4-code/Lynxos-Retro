@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.6'
+        default: '2.1.7'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '68'
+        default: '69'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Google Drive is removed: your library is now just your ROMs folder and the games you add on this device. Nothing is downloaded from the cloud.'
+        default: 'PlayStation folder games are filed and covered correctly, crash reports now show as text on the library screen, a Consoles menu replaces the tabs, and the gamepads are slimmer and more like a real controller.'
 
 jobs:
   build:
@@ -432,6 +432,13 @@ jobs:
                  makeFolderGameCopy, read by doPlayFolderGame when
                  every route has failed). */
               private String folderCopyFailure = null;
+              /* Why the link farm route declined, in plain words
+                 (set by tryLinkFarm at the point it gives up,
+                 read by doPlayFolderGame when every route has
+                 failed). Until v2.1.7 a declined farm left no
+                 trace at all — the play just fell into the copy
+                 route and the device could not say why. */
+              private String farmFailure = null;
               private boolean backArmed = false;
               private String pendingAuthUrl = null;
               private boolean pageReady = false;
@@ -1663,39 +1670,86 @@ jobs:
                               if (docs.size() > 1000) break;
                           }
                           /* Pass 1: .cue sheets with their disc
-                             files (support rides along by name). */
+                             files (support rides along by name).
+                             v2.1.7: the FILE pattern also accepts
+                             an unquoted name; when no FILE line
+                             matches a folder file, same-folder
+                             disc files whose names start with the
+                             sheet's own stem are claimed instead
+                             (multi-file rips name their parts
+                             "<game> (Track 1)" and the like); and
+                             a sheet that still claims nothing is
+                             no longer skipped in silence — it
+                             lands in the warnings array the page
+                             shows on the library screen. */
                           JSONArray games = new JSONArray();
+                          JSONArray warnings = new JSONArray();
                           Set<String> claimed = new HashSet<>();
-                          Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+\"([^\"]+)\"");
+                          /* Folders (parent ids) that hold at
+                             least one .cue, claimed or not — pass
+                             2 must never file a disc file from
+                             one of them as a Genesis game. */
+                          Set<String> cueFolders = new HashSet<>();
+                          Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+(?:\"([^\"]+)\"|(\\S+))");
                           for (String[] d : docs) {
                               if (!"cue".equals(extOfName(d[1]))) continue;
+                              cueFolders.add(d[4]);
                               Uri cueUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]);
                               String cueText = readDocText(cueUri, 256 * 1024);
-                              if (cueText.isEmpty()) continue;
                               JSONArray support = new JSONArray();
-                              for (String line : cueText.split("\\r\\n|\\n|\\r")) {
-                                  Matcher m = fileLine.matcher(line);
-                                  if (!m.find()) continue;
-                                  String want = safeFileName(m.group(1)).toLowerCase(Locale.US);
-                                  for (String[] sib : docs) {
-                                      if (!sib[4].equals(d[4])) continue;
-                                      if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
-                                      JSONObject s = new JSONObject();
-                                      s.put("name", sib[1]);
-                                      /* v2.1.5: the disc file's size
-                                         rides along too, so a later
-                                         copy of it can be checked
-                                         against the scan like the
-                                         main file always was. */
-                                      s.put("size", Long.parseLong(sib[3]));
-                                      s.put("docUri", DocumentsContract
-                                          .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
-                                      support.put(s);
-                                      claimed.add(sib[0]);
-                                      break;
+                              if (!cueText.isEmpty()) {
+                                  for (String line : cueText.split("\\r\\n|\\n|\\r")) {
+                                      Matcher m = fileLine.matcher(line);
+                                      if (!m.find()) continue;
+                                      String named = m.group(1) != null ? m.group(1) : m.group(2);
+                                      if (named == null) continue;
+                                      String want = safeFileName(named).toLowerCase(Locale.US);
+                                      for (String[] sib : docs) {
+                                          if (!sib[4].equals(d[4])) continue;
+                                          if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
+                                          JSONObject s = new JSONObject();
+                                          s.put("name", sib[1]);
+                                          /* v2.1.5: the disc file's size
+                                             rides along too, so a later
+                                             copy of it can be checked
+                                             against the scan like the
+                                             main file always was. */
+                                          s.put("size", Long.parseLong(sib[3]));
+                                          s.put("docUri", DocumentsContract
+                                              .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
+                                          support.put(s);
+                                          claimed.add(sib[0]);
+                                          break;
+                                      }
                                   }
                               }
-                              if (support.length() == 0) continue;
+                              if (support.length() == 0) {
+                                  /* Fallback (v2.1.7): claim the
+                                     folder's unclaimed disc files
+                                     whose names start with the
+                                     sheet's own stem. */
+                                  String stem = safeFileName(titleOfName(d[1])).toLowerCase(Locale.US);
+                                  if (!stem.isEmpty()) {
+                                      for (String[] sib : docs) {
+                                          if (!sib[4].equals(d[4])) continue;
+                                          if (claimed.contains(sib[0])) continue;
+                                          String sibExt = extOfName(sib[1]);
+                                          if (!"bin".equals(sibExt) && !"img".equals(sibExt) && !"iso".equals(sibExt)) continue;
+                                          if (!safeFileName(sib[1]).toLowerCase(Locale.US).startsWith(stem)) continue;
+                                          JSONObject s = new JSONObject();
+                                          s.put("name", sib[1]);
+                                          s.put("size", Long.parseLong(sib[3]));
+                                          s.put("docUri", DocumentsContract
+                                              .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
+                                          support.put(s);
+                                          claimed.add(sib[0]);
+                                      }
+                                  }
+                              }
+                              if (support.length() == 0) {
+                                  warnings.put(titleOfName(d[1]) + ": the disc file named in its sheet could not be found in the folder.");
+                                  continue;
+                              }
                               JSONObject g = new JSONObject();
                               g.put("title", titleOfName(d[1]));
                               g.put("name", d[1]);
@@ -1706,11 +1760,21 @@ jobs:
                               games.put(g);
                           }
                           /* Pass 2: single-file games not claimed
-                             by a .cue. */
+                             by a .cue. v2.1.7: a .bin in a folder
+                             that holds any .cue is a disc file,
+                             never a Genesis game — the old pass
+                             filed Crash Bandicoot's disc as
+                             Genesis whenever its sheet went
+                             unmatched, which also sent its cover
+                             lookup and its play to the wrong
+                             system entirely. A lone .bin with no
+                             .cue beside it keeps the Genesis
+                             reading it has always had. */
                           for (String[] d : docs) {
                               String ext = extOfName(d[1]);
                               if (!isFolderGameExt(ext)) continue;
                               if (claimed.contains(d[0])) continue;
+                              if ("bin".equals(ext) && cueFolders.contains(d[4])) continue;
                               JSONObject g = new JSONObject();
                               g.put("title", titleOfName(d[1]));
                               g.put("name", d[1]);
@@ -1723,6 +1787,7 @@ jobs:
                           }
                           out.put("ok", true);
                           out.put("games", games);
+                          out.put("warnings", warnings);
                       } catch (Exception e) {
                           try {
                               out.put("ok", false);
@@ -2089,15 +2154,25 @@ jobs:
                           /* Every route failed: report the copy's
                              own specific reason when it gave one,
                              otherwise the general message with the
-                             last open problem. */
+                             last open problem. v2.1.7: when the
+                             link farm was tried and declined, its
+                             reason rides along — a declined farm
+                             used to be the one failure in this
+                             cascade that left no words behind. */
+                          String failureText;
                           if (folderCopyFailure != null) {
-                              directPlayResult(false, folderCopyFailure);
+                              failureText = folderCopyFailure;
                           } else {
-                              directPlayResult(false, "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
-                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".");
+                              failureText = "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
+                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".";
                           }
+                          if (farmFailure != null) {
+                              failureText += " The direct link could not be used: " + farmFailure;
+                          }
+                          directPlayResult(false, failureText);
                       } catch (Exception e) {
-                          directPlayResult(false, "The game could not be started from your ROMs folder.");
+                          directPlayResult(false, "The game could not be started from your ROMs folder." +
+                              (farmFailure != null ? " The direct link could not be used: " + farmFailure : ""));
                       }
                   }
 
@@ -2149,6 +2224,7 @@ jobs:
 
                   private File tryLinkFarm(String title, String system, Uri docUri, String mainName,
                                            String supportJson) {
+                      farmFailure = null;
                       File farmDir = new File(new File(getFilesDir(), "direct-links"),
                                               cacheKey(title, system));
                       List<ParcelFileDescriptor> fds = new ArrayList<>();
@@ -2165,7 +2241,10 @@ jobs:
                              session ends. */
                           closeLinkFarm();
                           deleteRecursive(farmDir);
-                          if (!farmDir.mkdirs() && !farmDir.isDirectory()) return null;
+                          if (!farmDir.mkdirs() && !farmDir.isDirectory()) {
+                              farmFailure = "the app could not make its link folder.";
+                              return null;
+                          }
 
                           /* The support list, parsed once: each
                              entry's document URI beside its real
@@ -2190,6 +2269,7 @@ jobs:
                              served — either declines the farm. */
                           java.util.HashMap<String, Integer> links = new java.util.HashMap<>();
                           if (mainName == null || mainName.isEmpty() || mainName.contains("/")) {
+                              farmFailure = "one of the game's file names cannot be used for a link.";
                               deleteRecursive(farmDir);
                               return null;
                           }
@@ -2197,11 +2277,13 @@ jobs:
                           for (int i = 0; i < supNames.size(); i++) {
                               String sn = supNames.get(i);
                               if (sn == null || sn.isEmpty() || sn.contains("/")) {
+                                  farmFailure = "one of the game's file names cannot be used for a link.";
                                   deleteRecursive(farmDir);
                                   return null;
                               }
                               Integer prev = links.get(sn);
                               if (prev != null && prev.intValue() != i + 1) {
+                                  farmFailure = "two of the game's files have the same name.";
                                   deleteRecursive(farmDir);
                                   return null;
                               }
@@ -2226,17 +2308,19 @@ jobs:
                           if ("cue".equals(extOfName(mainName))) {
                               String cueText = readDocText(docUri, 256 * 1024);
                               if (cueText.isEmpty()) {
+                                  farmFailure = "the game's sheet could not be read from your folder.";
                                   deleteRecursive(farmDir);
                                   return null;
                               }
-                              Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+\"([^\"]+)\"");
+                              Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+(?:\"([^\"]+)\"|(\\S+))");
                               boolean sawFile = false;
                               for (String line : cueText.split("\\r\\n|\\n|\\r")) {
                                   Matcher m = fileLine.matcher(line);
                                   if (!m.find()) continue;
                                   sawFile = true;
-                                  String spelling = m.group(1);
+                                  String spelling = m.group(1) != null ? m.group(1) : m.group(2);
                                   if (spelling == null || spelling.isEmpty() || spelling.contains("/")) {
+                                      farmFailure = "the game's sheet points at a file in another folder.";
                                       deleteRecursive(farmDir);
                                       return null;
                                   }
@@ -2249,17 +2333,20 @@ jobs:
                                       }
                                   }
                                   if (match < 0) {
+                                      farmFailure = "the game's sheet names a disc file that is not in the folder list.";
                                       deleteRecursive(farmDir);
                                       return null;
                                   }
                                   Integer prev = links.get(spelling);
                                   if (prev != null && prev.intValue() != match + 1) {
+                                      farmFailure = "the game's sheet names do not line up with the folder files.";
                                       deleteRecursive(farmDir);
                                       return null;
                                   }
                                   links.put(spelling, match + 1);
                               }
                               if (!sawFile) {
+                                  farmFailure = "the game's sheet does not name any disc file.";
                                   deleteRecursive(farmDir);
                                   return null;
                               }
@@ -2269,6 +2356,7 @@ jobs:
                              one seekable before laying any link. */
                           ParcelFileDescriptor main = getContentResolver().openFileDescriptor(docUri, "r");
                           if (main == null) {
+                              farmFailure = "the game file could not be opened from your folder.";
                               deleteRecursive(farmDir);
                               return null;
                           }
@@ -2276,6 +2364,7 @@ jobs:
                           for (int i = 0; i < supUris.size(); i++) {
                               ParcelFileDescriptor p = getContentResolver().openFileDescriptor(supUris.get(i), "r");
                               if (p == null) {
+                                  farmFailure = "one of the game's files could not be opened from your folder.";
                                   closeFdsQuietly(fds);
                                   deleteRecursive(farmDir);
                                   return null;
@@ -2284,6 +2373,7 @@ jobs:
                           }
                           for (ParcelFileDescriptor p : fds) {
                               if (!fdSeekable(p)) {
+                                  farmFailure = "your folder hands the files over in a way the player cannot jump around in (the seek check failed).";
                                   closeFdsQuietly(fds);
                                   deleteRecursive(farmDir);
                                   return null;
@@ -2303,6 +2393,7 @@ jobs:
                           }
                           File mainLink = new File(farmDir, mainName);
                           if (openFailureWords(mainLink) != null) {
+                              farmFailure = "the link to the game did not open.";
                               closeFdsQuietly(fds);
                               deleteRecursive(farmDir);
                               return null;
@@ -2324,6 +2415,9 @@ jobs:
                              this catch means the locals are still
                              ours to close.) */
                           if (!committed) {
+                              if (farmFailure == null) {
+                                  farmFailure = "the links to the game files could not be created.";
+                              }
                               closeFdsQuietly(fds);
                               deleteRecursive(farmDir);
                           }
@@ -2377,6 +2471,12 @@ jobs:
                           } finally { in.close(); }
                           String text = new String(raw, "UTF-8");
                           Pattern fileLine = Pattern.compile("(?i)^(\\s*FILE\\s+\")([^\"]+)(\".*)$");
+                          /* v2.1.7: an unquoted FILE name gets the
+                             same rewrite, written back quoted —
+                             the scan and the link farm accept
+                             unquoted sheets now, so the copy
+                             route must not strand one. */
+                          Pattern fileLineBare = Pattern.compile("(?i)^(\\s*FILE\\s+)([^\\s\"]+)(\\s.*)?$");
                           String[] lines = text.split("\\r\\n|\\n|\\r", -1);
                           StringBuilder sb = new StringBuilder();
                           for (int i = 0; i < lines.length; i++) {
@@ -2386,6 +2486,13 @@ jobs:
                                   String flat = baseNameOf(m.group(2));
                                   String mapped = copied.get(flat.toLowerCase(Locale.US));
                                   line = m.group(1) + (mapped != null ? mapped : flat) + m.group(3);
+                              } else {
+                                  Matcher mb = fileLineBare.matcher(line);
+                                  if (mb.matches()) {
+                                      String flat = baseNameOf(mb.group(2));
+                                      String mapped = copied.get(flat.toLowerCase(Locale.US));
+                                      line = mb.group(1) + "\"" + (mapped != null ? mapped : flat) + "\"" + (mb.group(3) == null ? "" : mb.group(3));
+                                  }
                               }
                               if (i > 0) sb.append("\n");
                               sb.append(line);
@@ -2873,7 +2980,21 @@ jobs:
                   @JavascriptInterface
                   public String coverMatchName(String repo, String title) {
                       try {
-                          String want = coverNormalize(title);
+                          /* v2.1.7: strip the title's own trailing
+                             region groups before comparing,
+                             mirroring the stem loop below — a
+                             game named "Crash Bandicoot (USA)"
+                             could never equal a stem stripped to
+                             "Crash Bandicoot", so list matching
+                             was dead for exactly the region-
+                             tagged titles folder games carry. */
+                          String titleBase = title == null ? "" : title;
+                          while (titleBase.endsWith(")")) {
+                              int open = titleBase.lastIndexOf(" (");
+                              if (open < 0) break;
+                              titleBase = titleBase.substring(0, open);
+                          }
+                          String want = coverNormalize(titleBase);
                           if (want.isEmpty()) return "";
                           String best = "";
                           int bestRank = 99;
