@@ -79,11 +79,17 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         private const val BACK_HOLD_EXIT_MS = 500L
         private const val START_WATCHDOG_MS = 30_000L
         private const val VIDEO_CHECK_MS = 5_000L
-        // Audio queue cap (v1.4.11): the speaker should never fall
-        // behind the core (the core is the slow side), so 8 batches
-        // is far more than enough; if it ever fills, the oldest
-        // batch is dropped instead of growing latency without bound.
-        private const val AUDIO_QUEUE_MAX_BATCHES = 8
+        // Audio queue cap (v1.4.11, deepened in v2.1.10): the
+        // speaker should never fall behind the core (the core is
+        // the slow side); if it ever fills, the oldest batch is
+        // dropped instead of growing latency without bound. 8
+        // batches (~130 ms) proved too shallow for the N64 cores'
+        // bursty delivery — batches arrive in per-frame bursts
+        // from the sleep-paced loop and the effective DAC rate
+        // drifts from the nominal rate, so the queue repeatedly
+        // ran dry and the track crackled (static). 24 batches is
+        // ~400 ms of cushion, matched to the track buffer below.
+        private const val AUDIO_QUEUE_MAX_BATCHES = 24
         private const val Z_TAP_MS = 100L
         // A TalkBack double-tap (click) cannot hold a button, so it
         // does a short timed tap instead of a hold.
@@ -940,17 +946,23 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // runs behind real time: the pitch still drops on a
                 // sustained slowdown (only a faster core fixes that),
                 // but brief stutters stop starving the track. The
-                // 200 ms floor covers low sample rates.
-                .setBufferSizeInBytes(Math.max(minBuf * 8, sampleRate * 4 / 5))
+                // floor was 200 ms until v2.1.10; the N64 cores feed
+                // the track in bursts (one JNI batch per frame from
+                // a sleep-paced loop, at a DAC rate that drifts
+                // from nominal), and 200 ms ran dry often enough to
+                // crackle as static. 400 ms floor now, matched by
+                // the deeper queue above.
+                .setBufferSizeInBytes(Math.max(minBuf * 8, sampleRate * 8 / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             currentAudioRate = sampleRate
-            // Pre-fill ~100 ms of silence before play(): the first
-            // real batches arrive while the track spins up, and
-            // without this the track underruns on the very first
-            // sound. The write returns at once (the buffer is
-            // empty), so this does not stall the UI thread.
-            val silence = ShortArray(sampleRate / 10 * 2)
+            // Pre-fill ~200 ms of silence before play() (100 ms
+            // until v2.1.10): the first real batches arrive while
+            // the track spins up, and without this the track
+            // underruns on the very first sound. The write returns
+            // at once (the buffer is empty), so this does not
+            // stall the UI thread.
+            val silence = ShortArray(sampleRate / 5 * 2)
             audioTrack?.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
             audioTrack?.play()
             startAudioDrain()
@@ -1155,7 +1167,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun touchButtonBackground(pressed: Boolean): GradientDrawable {
         val d = GradientDrawable()
-        d.cornerRadius = dp(12).toFloat()
+        d.cornerRadius = dp(9).toFloat()
         if (pressed) {
             d.setColor(Color.parseColor("#FFD700"))
             d.setStroke(dp(2), Color.BLACK)
@@ -1180,7 +1192,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun touchButton(
         text: String,
         description: String,
-        textSizeSp: Float = 20f,
+        textSizeSp: Float = 16f,
         onPress: (Boolean) -> Unit
     ): Button {
         val b = Button(this)
@@ -1220,7 +1232,11 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
      * touchscreen — the Onn TV has none, so it stays clean there.
      * Buttons sit at the screen edges and never cover the middle
      * of the picture. Fixed positions, same every time, so the
-     * layout can be learned by feel. No speech per press. */
+     * layout can be learned by feel. No speech per press.
+     * v2.1.10: every button and cluster shrunk by about a quarter
+     * and the margins tightened (the v2.1.7 sizes still covered
+     * too much of the picture); labels, colours, the pressed flash
+     * and every binding are unchanged. */
     private fun addTouchOverlay(root: FrameLayout) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
 
@@ -1230,17 +1246,17 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // token for game Up (KEYCODE_DPAD_RIGHT in the sideways
         // remote map); the other three follow the same rotation.
         val dpad = RelativeLayout(this)
-        dpad.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
+        dpad.layoutParams = FrameLayout.LayoutParams(dp(176), dp(176),
             Gravity.BOTTOM or Gravity.START).apply {
-            leftMargin = dp(16)
-            bottomMargin = dp(16)
+            leftMargin = dp(12)
+            bottomMargin = dp(12)
         }
         val dpadUp = touchButton("▲", "D-pad up") { down ->
             if (down) touchDpadHeld.add(KeyEvent.KEYCODE_DPAD_RIGHT)
             else touchDpadHeld.remove(KeyEvent.KEYCODE_DPAD_RIGHT)
             refreshDpad()
         }
-        dpadUp.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        dpadUp.layoutParams = RelativeLayout.LayoutParams(dp(54), dp(54)).apply {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
@@ -1249,7 +1265,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             else touchDpadHeld.remove(KeyEvent.KEYCODE_DPAD_LEFT)
             refreshDpad()
         }
-        dpadDown.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        dpadDown.layoutParams = RelativeLayout.LayoutParams(dp(54), dp(54)).apply {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
@@ -1258,7 +1274,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             else touchDpadHeld.remove(KeyEvent.KEYCODE_DPAD_UP)
             refreshDpad()
         }
-        dpadLeft.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        dpadLeft.layoutParams = RelativeLayout.LayoutParams(dp(54), dp(54)).apply {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
@@ -1267,7 +1283,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             else touchDpadHeld.remove(KeyEvent.KEYCODE_DPAD_DOWN)
             refreshDpad()
         }
-        dpadRight.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        dpadRight.layoutParams = RelativeLayout.LayoutParams(dp(54), dp(54)).apply {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
@@ -1282,40 +1298,40 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // (analog 1) through refreshTouchC, like the remote's
         // Back-held D-pad.
         val cpad = RelativeLayout(this)
-        cpad.layoutParams = FrameLayout.LayoutParams(dp(176), dp(176),
+        cpad.layoutParams = FrameLayout.LayoutParams(dp(132), dp(132),
             Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = dp(16)
-            bottomMargin = dp(104)
+            rightMargin = dp(12)
+            bottomMargin = dp(78)
         }
-        val cUp = touchButton("▲", "C up", 16f) { down ->
+        val cUp = touchButton("▲", "C up", 13f) { down ->
             if (down) touchCHeld.add(JP_X) else touchCHeld.remove(JP_X)
             refreshTouchC()
         }
-        cUp.layoutParams = RelativeLayout.LayoutParams(dp(48), dp(48)).apply {
+        cUp.layoutParams = RelativeLayout.LayoutParams(dp(36), dp(36)).apply {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        val cDown = touchButton("▼", "C down", 16f) { down ->
+        val cDown = touchButton("▼", "C down", 13f) { down ->
             if (down) touchCHeld.add(JP_A) else touchCHeld.remove(JP_A)
             refreshTouchC()
         }
-        cDown.layoutParams = RelativeLayout.LayoutParams(dp(48), dp(48)).apply {
+        cDown.layoutParams = RelativeLayout.LayoutParams(dp(36), dp(36)).apply {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        val cLeft = touchButton("◀", "C left", 16f) { down ->
+        val cLeft = touchButton("◀", "C left", 13f) { down ->
             if (down) touchCHeld.add(JP_L) else touchCHeld.remove(JP_L)
             refreshTouchC()
         }
-        cLeft.layoutParams = RelativeLayout.LayoutParams(dp(48), dp(48)).apply {
+        cLeft.layoutParams = RelativeLayout.LayoutParams(dp(36), dp(36)).apply {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        val cRight = touchButton("▶", "C right", 16f) { down ->
+        val cRight = touchButton("▶", "C right", 13f) { down ->
             if (down) touchCHeld.add(JP_R) else touchCHeld.remove(JP_R)
             refreshTouchC()
         }
-        cRight.layoutParams = RelativeLayout.LayoutParams(dp(48), dp(48)).apply {
+        cRight.layoutParams = RelativeLayout.LayoutParams(dp(36), dp(36)).apply {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
@@ -1332,54 +1348,54 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = dp(16)
-            bottomMargin = dp(16)
+            rightMargin = dp(12)
+            bottomMargin = dp(12)
         }
         val bBtn = touchButton("B", "B button") { down -> nativeSetButton(JP_Y, down) }
-        bBtn.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72)).apply {
-            rightMargin = dp(12)
+        bBtn.layoutParams = LinearLayout.LayoutParams(dp(54), dp(54)).apply {
+            rightMargin = dp(8)
         }
         val aBtn = touchButton("A", "A button") { down -> nativeSetButton(JP_B, down) }
-        aBtn.layoutParams = LinearLayout.LayoutParams(dp(88), dp(72))
+        aBtn.layoutParams = LinearLayout.LayoutParams(dp(66), dp(54))
         abRow.addView(bBtn)
         abRow.addView(aBtn)
         root.addView(abRow)
 
         // Start, bottom-centre.
-        val startBtn = touchButton("Start", "Start button", 16f) { down ->
+        val startBtn = touchButton("Start", "Start button", 13f) { down ->
             nativeSetButton(JP_START, down)
         }
-        startBtn.layoutParams = FrameLayout.LayoutParams(dp(72), dp(48),
+        startBtn.layoutParams = FrameLayout.LayoutParams(dp(54), dp(36),
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(16)
+            bottomMargin = dp(12)
         }
         root.addView(startBtn)
 
         // Shoulders across the top: L left, Z centre, R right.
-        val lBtn = touchButton("L", "L button", 16f) { down ->
+        val lBtn = touchButton("L", "L button", 13f) { down ->
             nativeSetButton(JP_SELECT, down)
         }
-        lBtn.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
+        lBtn.layoutParams = FrameLayout.LayoutParams(dp(72), dp(36),
             Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(16)
-            topMargin = dp(16)
+            leftMargin = dp(12)
+            topMargin = dp(12)
         }
         root.addView(lBtn)
-        val zBtn = touchButton("Z", "Z button", 16f) { down ->
+        val zBtn = touchButton("Z", "Z button", 13f) { down ->
             nativeSetButton(JP_L2, down)
         }
-        zBtn.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
+        zBtn.layoutParams = FrameLayout.LayoutParams(dp(72), dp(36),
             Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(16)
+            topMargin = dp(12)
         }
         root.addView(zBtn)
-        val rBtn = touchButton("R", "R button", 16f) { down ->
+        val rBtn = touchButton("R", "R button", 13f) { down ->
             nativeSetButton(JP_R2, down)
         }
-        rBtn.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
+        rBtn.layoutParams = FrameLayout.LayoutParams(dp(72), dp(36),
             Gravity.TOP or Gravity.END).apply {
-            rightMargin = dp(16)
-            topMargin = dp(16)
+            rightMargin = dp(12)
+            topMargin = dp(12)
         }
         root.addView(rBtn)
     }
