@@ -309,6 +309,25 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // producing digital silence), or a real peak with nothing at
     // the speaker (the fault is downstream — queue, drain, track).
     private val diagPeakAbs = AtomicInteger(0)
+    // v2.1.15: Genesis Plus GX variable log (Sega systems only;
+    // see logGxVariable). The era-diff against the November
+    // player (v1.6.2) proved the player layer did NOT change
+    // between the era when Sega games had sound and the restore:
+    // same libretro-kmp 0.1.2 in both eras' workflows, same
+    // frontend variable()/onAudio code, same load sequence, same
+    // scaffold versions. So this build measures instead of
+    // guessing: every core variable GX asks for during a launch,
+    // with the exact value this frontend answered, folded into
+    // the audio diagnostics line. GX's own source (read during
+    // the investigation) parses several sound settings with
+    // atoi() — psg_preamp (default 150), fm_preamp (100),
+    // cdda_volume, pcm_volume — where a non-null non-numeric
+    // answer would silently zero a sound chip's volume, while a
+    // true "unset" (null) takes the default. The log shows what
+    // this layer actually answered for each of those keys.
+    private val gxVarLock = Object()
+    private val gxVarSeen = LinkedHashSet<String>()
+    private val gxVarLog = StringBuilder()
 
     // Video-state diagnostics: frames the core delivered vs frames
     // actually posted to the surface. If the game runs (sound) but
@@ -458,14 +477,22 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // video-thread move. Everything else keeps the core's default.
         override fun variable(key: String): String? {
             if (key == "genesis_plus_gx_system_hw") {
-                return when (gameSystem) {
+                val hw = when (gameSystem) {
                     "segaMS" -> "master system"
                     "segaGG" -> "game gear"
                     "segaMD" -> "mega drive / genesis"
                     else -> null
                 }
+                logGxVariable(key, hw)
+                return hw
             }
-            if (gameSystem != "psx") return null
+            if (gameSystem != "psx") {
+                // v2.1.15: for Sega systems every other GX key
+                // lands here — record the (unset) answer for the
+                // variable log before returning it.
+                logGxVariable(key, null)
+                return null
+            }
             if (key == "pcsx_rearmed_bios") {
                 // v2.1.10: the BIOS file picked with the library's
                 // PlayStation BIOS button. MainActivity copied it
@@ -750,6 +777,29 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             Log.w(TAG, "report audio diag failed", e)
         }
+    }
+
+    /** v2.1.15: record one Genesis Plus GX core-variable answer
+     * for the audio diagnostics line (see the gxVarLog fields).
+     * Sega systems only, first answer per key only — GX asks for
+     * its full option set during load, and the load-time answers
+     * are the ones that configure its sound. Called from the
+     * frontend's variable(), which runs on the load/emulation
+     * threads; the read side (gxVariableLogText) runs on the loop
+     * thread, so both go through gxVarLock. */
+    private fun logGxVariable(key: String, value: String?) {
+        if (gameSystem != "segaMD" && gameSystem != "segaMS" && gameSystem != "segaGG") return
+        synchronized(gxVarLock) {
+            if (!gxVarSeen.add(key)) return
+            if (gxVarLog.isNotEmpty()) gxVarLog.append("; ")
+            gxVarLog.append(key).append('=').append(value ?: "(unset)")
+        }
+    }
+
+    /** The composed GX variable log for the diagnostics line, or
+     * an empty string when nothing was recorded (non-Sega game). */
+    private fun gxVariableLogText(): String {
+        synchronized(gxVarLock) { return gxVarLog.toString() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -1091,7 +1141,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     val presentedFps = (presentedWindow / elapsedSec).toInt()
                     val coreMsStr = String.format(Locale.US, "%.1f", coreMs)
                     val videoMsStr = String.format(Locale.US, "%.1f", videoMs)
-                    val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, presentedFps=$presentedFps, coreMs=$coreMsStr, videoMs=$videoMsStr, peak=$peakAbs"
+                    val diagBase = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, presentedFps=$presentedFps, coreMs=$coreMsStr, videoMs=$videoMsStr, peak=$peakAbs"
+                    // v2.1.15: a Sega launch appends the GX
+                    // variable log (see logGxVariable) — the keys
+                    // the core asked for and the exact answers it
+                    // got, on the same library-screen line.
+                    val gxVars = gxVariableLogText()
+                    val diag = if (gxVars.isNotEmpty()) "$diagBase | GX vars: $gxVars" else diagBase
                     Log.i(TAG, "audio diag: $diag")
                     reportAudioDiag(diag)
                     diagFramesRun = 0
