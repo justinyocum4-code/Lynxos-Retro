@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.5'
+        default: '2.1.6'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '67'
+        default: '68'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Folder games now play right from your ROMs folder, with no copying first: PlayStation games start straight away, like the other systems.'
+        default: 'Google Drive is removed: your library is now just your ROMs folder and the games you add on this device. Nothing is downloaded from the cloud.'
 
 jobs:
   build:
@@ -110,7 +110,6 @@ jobs:
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
           APP_VERSION_CODE: ${{ inputs.version_code }}
-          DRIVE_CLIENT_SECRET: ${{ secrets.DRIVE_CLIENT_SECRET }}
         run: |
           echo "=== Files in repo ==="
           ls -la
@@ -135,12 +134,6 @@ jobs:
 
           mkdir -p app/src/main/java/com/lynxosretro/app app/src/main/assets/www app/src/main/res/xml
           cp "$HTML_FILE" app/src/main/assets/www/index.html
-          cp supabase-config.js app/src/main/assets/www/supabase-config.js
-          cp drive-config.js app/src/main/assets/www/drive-config.js
-          # Inject the real Drive client secret at build time (the repo copy holds only a placeholder).
-          if [ -z "$DRIVE_CLIENT_SECRET" ]; then echo "ERROR: DRIVE_CLIENT_SECRET repo secret is not set."; exit 1; fi
-          python3 -c "import os; p='app/src/main/assets/www/drive-config.js'; s=open(p).read(); s=s.replace('__DRIVE_CLIENT_SECRET__', os.environ['DRIVE_CLIENT_SECRET']); open(p,'w').write(s)"
-          if grep -q '__DRIVE_CLIENT_SECRET__' app/src/main/assets/www/drive-config.js; then echo "ERROR: Drive client secret was not injected."; exit 1; fi
           cp -r assets app/src/main/assets/www/assets
           if [ ! -f "NativePlayerActivity.kt" ]; then
             echo "ERROR: NativePlayerActivity.kt is missing (native PS1 player source)."
@@ -2130,28 +2123,11 @@ jobs:
                      deletes the farm, and returns null, leaving
                      the copy route to serve the play. */
 
-                  /* Close a list of descriptors, best effort. */
-                  private void closeFdsQuietly(List<ParcelFileDescriptor> fds) {
-                      for (ParcelFileDescriptor p : fds) {
-                          if (p != null) { try { p.close(); } catch (Exception ignored) {} }
-                      }
-                  }
-
-                  /* Release everything a farm play holds: every
-                     descriptor and the farm's links. Called when
-                     the session ends (onResume, beside
-                     closeDirectGameFd) and at the start of every
-                     farm attempt. */
-                  private void closeLinkFarm() {
-                      if (directGameFds != null && !directGameFds.isEmpty()) {
-                          closeFdsQuietly(directGameFds);
-                          directGameFds.clear();
-                      }
-                      if (directGameFarmDir != null) {
-                          deleteRecursive(directGameFarmDir);
-                          directGameFarmDir = null;
-                      }
-                  }
+                  /* closeFdsQuietly and closeLinkFarm live at
+                     MainActivity level (beside closeDirectGameFd):
+                     onResume calls closeLinkFarm, and onResume is
+                     MainActivity's own method — a bridge method
+                     would not compile there (v2.1.5 run #79). */
 
                   /* The seek probe: a descriptor the core can
                      stream a game from must be seekable and
@@ -3494,6 +3470,42 @@ jobs:
                   if (directGameFd != null) {
                       try { directGameFd.close(); } catch (Exception ignored) {}
                       directGameFd = null;
+                  }
+              }
+
+              /* Close a list of descriptors, best effort
+                 (v2.1.5; lives at MainActivity level because
+                 onResume calls into this pair — see the note
+                 at tryLinkFarm). */
+              private void closeFdsQuietly(List<ParcelFileDescriptor> fds) {
+                  for (ParcelFileDescriptor p : fds) {
+                      if (p != null) { try { p.close(); } catch (Exception ignored) {} }
+                  }
+              }
+
+              /* Release everything a farm play holds: every
+                 descriptor and the farm's links. Called when
+                 the session ends (onResume, beside
+                 closeDirectGameFd) and at the start of every
+                 farm attempt (from tryLinkFarm, through the
+                 access an inner class has to the outer
+                 class's methods). The farm directory holds
+                 only symlinks, so a flat delete clears it —
+                 no recursion needed. */
+              private void closeLinkFarm() {
+                  if (directGameFds != null && !directGameFds.isEmpty()) {
+                      closeFdsQuietly(directGameFds);
+                      directGameFds.clear();
+                  }
+                  if (directGameFarmDir != null) {
+                      try {
+                          File[] links = directGameFarmDir.listFiles();
+                          if (links != null) {
+                              for (File link : links) { try { link.delete(); } catch (Exception ignored) {} }
+                          }
+                          directGameFarmDir.delete();
+                      } catch (Exception ignored) {}
+                      directGameFarmDir = null;
                   }
               }
 
