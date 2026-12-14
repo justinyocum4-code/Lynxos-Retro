@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.15'
+        default: '2.1.16'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '77'
+        default: '78'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Nintendo 64 fills the screen, and the sound report now records what the Sega engine asks for.'
+        default: 'Sega sound: the engine''s volume settings are now answered explicitly, so Genesis games play with sound.'
 
 jobs:
   build:
