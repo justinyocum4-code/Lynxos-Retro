@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.4'
+        default: '2.0.5'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '54'
+        default: '55'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Game reports now always appear as text on the library screen, not just spoken — and a new Last game report button (next to Rescan folder) shows and reads the last report whenever you want it. The app now checks its own saved copy of a game before playing it: if the copy our app made is the wrong size or does not match the disc, it is removed and a fresh copy is made from your game instead of failing. Library games now sit side by side in a card grid — two across on a phone, more on the tablet and TV. Cover art, the ROMs folder and play-in-place are unchanged.'
+        default: 'Fixes PlayStation 2 games from your ROMs folder failing to start with "the game file could not be read": the app now proves it can actually open a game before handing it to the player, and when one way of opening is refused it automatically tries the next way in the same tap — including reading through the folder permission you granted. When a game cannot start, the report now says in plain words what went wrong and which way the game was opened. Game reports are back on the library screen as copyable text: the app itself now saves the report the moment a game fails, and the library screen shows it when you come back, the way it worked before. Cover art, the card grid, the ROMs folder and play-in-place are otherwise unchanged.'
 
 jobs:
   build:
@@ -572,6 +572,31 @@ jobs:
               private static String pendingOutcomeSystem = null;
               private static String pendingOutcomeKind = null;
               private static String pendingOutcomeReason = null;
+              /* v2.0.5: plain-words label of the channel that carried
+                 the game into the player ("directly from your ROMs
+                 folder", "from the copy our app saved", ...), set by
+                 the play paths just before they launch and consumed
+                 by reportPlayerOutcome into a failure report — which
+                 of OUR opening routes carried the game is part of
+                 the diagnosis, and the label can never go stale
+                 because every outcome consumes it. */
+              private static String pendingPlayRoute = null;
+              /* Compose the report text exactly as the page composes
+                 it in handlePlayerOutcome (v2.0.5) — used to write
+                 the durable store NATIVELY, the moment an outcome
+                 arrives, so the copyable text no longer depends on
+                 the page receiving a delivery (see the note in
+                 reportPlayerOutcome). */
+              private static String composeOutcomeReport(String system, String kind, String reason) {
+                  String display = systemDisplayName(system);
+                  String head;
+                  if ("failed".equals(kind)) head = "Could not start the " + display + " game.";
+                  else if ("closed".equals(kind)) head = "The game closed unexpectedly.";
+                  else if ("hang".equals(kind)) head = "The game stopped responding.";
+                  else head = "The game stopped.";
+                  if (reason != null && !reason.isEmpty()) return head + " " + reason;
+                  return head + " Try it again.";
+              }
               public static synchronized void reportPlayerOutcome(String system, String kind, String reason, boolean hard) {
                   /* v1.4.13 F3: a failed launch must not fail forever
                      on the same bad cache — invalidate it so the next
@@ -584,10 +609,35 @@ jobs:
                       invalidateFailedGameCache(system);
                   }
                   clearPlayerLaunchMarker();
+                  /* v2.0.5: a failure report names the opening route
+                     (consumed on every outcome — see the field note).
+                     Appended BEFORE the outcome is stored/delivered
+                     so the spoken report, the library line and the
+                     Last game report all carry the same text. */
+                  String route = pendingPlayRoute;
+                  pendingPlayRoute = null;
+                  if ("failed".equals(kind) && route != null && !route.isEmpty()) {
+                      reason = (reason == null ? "" : reason) + " It was opened " + route + ".";
+                  }
                   if (hard || pendingOutcomeKind == null) {
                       pendingOutcomeSystem = system;
                       pendingOutcomeKind = kind;
                       pendingOutcomeReason = reason;
+                  }
+                  /* v2.0.5: write the durable report store NATIVELY,
+                     right here. In v2.0.4 the store write for a clean
+                     failure happened only inside the page's own
+                     handlePlayerOutcome (via recordGameReport), so
+                     the "backup" depended on the very delivery it
+                     backed up: one lost delivery and the text existed
+                     nowhere — not on the library screen, not in the
+                     Last game report — while the player's own speech
+                     (which needs no page) still played. Native writes
+                     already existed for the crash and silent-death
+                     paths; a clean failure now gets one too. */
+                  if ("failed".equals(kind) || "closed".equals(kind) || "hang".equals(kind)) {
+                      MainActivity a = instance;
+                      if (a != null) a.storeGameReport(composeOutcomeReport(system, kind, reason));
                   }
               }
               /* v1.4.13 F3: delete one game's extracted cache (the
@@ -1902,7 +1952,11 @@ jobs:
                   /* Launch the PS2 player with a file that is
                      already final: no export state, no cache
                      bookkeeping — the file IS the game. */
-                  private void launchDirectGame(final String title, final File gameFile) {
+                  private void launchDirectGame(final String title, final File gameFile, final String routeLabel) {
+                      /* v2.0.5: remember which of our opening routes
+                         carried this game, so a failure report can
+                         name it (consumed by reportPlayerOutcome). */
+                      pendingPlayRoute = routeLabel;
                       mainHandler.post(new Runnable() {
                           @Override public void run() {
                               nativeTitle = title;
@@ -1915,6 +1969,49 @@ jobs:
                   private void directPlayResult(boolean ok, String reason) {
                       evalJs("if(window.__directPlayResult)window.__directPlayResult(" +
                              (ok ? "true" : "false") + "," + JSONObject.quote(reason == null ? "" : reason) + ");");
+                  }
+
+                  /* v2.0.5: actually OPEN the file — the only honest
+                     test. Under scoped storage (this app targets
+                     SDK 34 and holds no storage permission — the
+                     manifest declares INTERNET only) a shared-
+                     storage file can pass File.exists()/canRead()
+                     while open() is refused with EACCES: the ROMs
+                     folder grant is honored through the
+                     ContentResolver, not through raw paths. Route
+                     decisions made on stat/access checks alone
+                     handed the player paths the native bridge then
+                     could not open — the "could not be read"
+                     failure. openFailureWords returns null when
+                     the file truly opens; otherwise plain words
+                     for why it would not, which ride into the
+                     report when every route fails — naming OUR
+                     presentation problem, never his game. */
+                  private String openFailureWords(File f) {
+                      if (f == null) return "the file was not at the place the app expected";
+                      FileInputStream in = null;
+                      try {
+                          in = new FileInputStream(f);
+                          return null;
+                      } catch (Exception e) {
+                          return plainOpenWords(e);
+                      } finally {
+                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+                      }
+                  }
+                  private String plainOpenWords(Exception e) {
+                      String m = e == null ? "" : String.valueOf(e.getMessage());
+                      if (m.contains("EACCES") || m.contains("EPERM") || m.contains("Permission denied")) {
+                          return "the app was not allowed to open the file where it tried";
+                      }
+                      if (m.contains("ENOENT") || m.contains("ENOTDIR") || m.contains("No such file")) {
+                          return "the file was not at the place the app expected";
+                      }
+                      if (m.contains("ELOOP")) return "the link to the file could not be followed";
+                      if (m.contains("EIO")) return "the device reported an error while reading the file";
+                      if (m.contains("ENOMEM")) return "the device ran out of memory";
+                      if (m.contains("EMFILE") || m.contains("ENFILE")) return "the app ran out of room to open files";
+                      return "the file could not be opened";
                   }
 
                   /* A document's real filesystem path, when it
@@ -2022,12 +2119,29 @@ jobs:
                           Uri docUri = Uri.parse(docUriStr);
                           String name = queryDisplayName(docUri);
                           String ext = extOfName(name);
-                          /* Route A: real path. */
+                          /* v2.0.5: the cascade below now runs on
+                             OPEN failures, in this same play attempt
+                             — previously route A was chosen by
+                             canRead() (a stat/access check that never
+                             opens anything), the player was launched,
+                             and the bridge's fopen failed with no
+                             fallback at all: routes B and C existed
+                             but were unreachable once A "passed".
+                             lastOpenWords carries the plain-words
+                             reason from each failed open into the
+                             final report. */
+                          String lastOpenWords = null;
+                          /* Route A: real path — taken only when the
+                             file truly OPENS from that path. */
                           File real = resolveDocumentFile(docUri);
-                          if (real != null && real.canRead()) {
-                              launchDirectGame(title, real);
-                              directPlayResult(true, "");
-                              return;
+                          if (real != null) {
+                              String words = openFailureWords(real);
+                              if (words == null) {
+                                  launchDirectGame(title, real, "directly from your ROMs folder");
+                                  directPlayResult(true, "");
+                                  return;
+                              }
+                              lastOpenWords = words;
                           }
                           /* A finished route-C copy from an
                              earlier play: use it instead of
@@ -2050,7 +2164,7 @@ jobs:
                               cached = null;
                           }
                           if (cached != null) {
-                              launchDirectGame(title, cached);
+                              launchDirectGame(title, cached, "from the copy our app saved");
                               directPlayResult(true, "");
                               return;
                           }
@@ -2073,9 +2187,23 @@ jobs:
                                       Os.symlink("/proc/self/fd/" + pfd.getFd(), link.getAbsolutePath());
                                       linked = link.exists();
                                       if (linked) {
-                                          launchDirectGame(title, link);
-                                          directPlayResult(true, "");
-                                          return;
+                                          /* v2.0.5: prove the link
+                                             OPENS before committing —
+                                             exists() is another stat
+                                             check, and a link the
+                                             bridge cannot open would
+                                             strand the play exactly
+                                             like route A did. On
+                                             failure the fd is closed
+                                             below and route C runs. */
+                                          String linkWords = openFailureWords(link);
+                                          if (linkWords == null) {
+                                              launchDirectGame(title, link, "through a link our app holds open to the file in your ROMs folder");
+                                              directPlayResult(true, "");
+                                              return;
+                                          }
+                                          lastOpenWords = linkWords;
+                                          linked = false;
                                       }
                                   } catch (Exception ignored) {}
                                   if (!linked) closeDirectGameFd();
@@ -2084,7 +2212,14 @@ jobs:
                           /* Route C: one-time copy into the
                              extract-once cache (main + support),
                              then play the copy — and every later
-                             play hits the finished cache first. */
+                             play hits the finished cache first. This
+                             route reads through the ContentResolver,
+                             the channel the folder grant actually
+                             covers, so it cannot be permission-
+                             denied for a granted file. Announce it:
+                             copying a DVD image takes minutes, and a
+                             long silent operation reads as broken. */
+                          MainActivity.this.announceSpoken("The direct ways of opening " + title + " did not work, so our app is saving its own copy of the game. This can take a while for a big game.");
                           File tmpDir = extractCacheTempDir(title, "ps2");
                           deleteRecursive(tmpDir);
                           tmpDir.mkdirs();
@@ -2093,7 +2228,18 @@ jobs:
                           long written = copyDocToFile(docUri, mainFile);
                           if (written <= 0) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "The game file could not be read from your ROMs folder.");
+                              directPlayResult(false, "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
+                                  (lastOpenWords != null ? " — the last problem was: " + lastOpenWords : "") + ".");
+                              return;
+                          }
+                          /* v2.0.5: a copy that disagrees with the
+                             size the folder scan recorded is our
+                             damaged copy — remove it and say so,
+                             instead of handing the core short bytes
+                             and reporting a read failure. */
+                          if (expectedSize > 0 && written != expectedSize) {
+                              deleteRecursive(tmpDir);
+                              directPlayResult(false, "The copy our app made of the game came out the wrong size, so it was removed. Try playing it again and a fresh copy will be made.");
                               return;
                           }
                           try {
@@ -2124,7 +2270,7 @@ jobs:
                               directPlayResult(false, "The game could not be prepared on this device.");
                               return;
                           }
-                          launchDirectGame(title, new File(dir, mainFile.getName()));
+                          launchDirectGame(title, new File(dir, mainFile.getName()), "from the copy our app saved");
                           directPlayResult(true, "");
                       } catch (Exception e) {
                           directPlayResult(false, "The game could not be started from your ROMs folder.");
@@ -2156,6 +2302,15 @@ jobs:
                               f.delete();
                               return "badcopy";
                           }
+                          /* v2.0.5: same open proof as the folder
+                             routes — the keeper copy lives in app-
+                             private storage, so an open failure here
+                             means the copy itself is unusable; report
+                             "missing" and let the page cascade to its
+                             normal export flow rather than launching
+                             a player that can only fail its probe. */
+                          if (openFailureWords(f) != null) return "missing";
+                          pendingPlayRoute = "from the copy our app saved when you added the game";
                           final File gameFile = f;
                           final String t = title;
                           mainHandler.post(new Runnable() {
@@ -2320,10 +2475,112 @@ jobs:
                               if (data == null) return "";
                               cand = data;
                           }
-                          return readIsoSerial(cand);
+                          String serial = readIsoSerial(cand);
+                          if ((serial == null || serial.isEmpty()) && docUri != null && !docUri.isEmpty()) {
+                              /* v2.0.5: the raw path is refused for
+                                 SAF-granted folder documents under
+                                 scoped storage (the same EACCES the
+                                 play routes hit), so a folder game's
+                                 serial never came from its disc —
+                                 its cover fell back to the title
+                                 lookup. Read the same sectors through
+                                 the ContentResolver instead: the
+                                 channel the grant actually covers.
+                                 (A .cue reached this way still
+                                 returns "" — its data file is a
+                                 different document this call cannot
+                                 address; title-fallback art covers
+                                 those, as before.) */
+                              String s2 = readIsoSerialViaResolver(Uri.parse(docUri));
+                              if (s2 != null && !s2.isEmpty()) serial = s2;
+                          }
+                          return serial == null ? "" : serial;
                       } catch (Exception e) {
                           return "";
                       }
+                  }
+
+                  /* The resolver twin of readIsoSerial (v2.0.5):
+                     read a bounded window from the START of the
+                     document — the volume descriptor, the root
+                     directory and SYSTEM.CNF all live in the first
+                     sectors of a PS2 image — and run the same
+                     layout scan over the bytes. 4 MB covers every
+                     layout's sector arithmetic for those structures
+                     with room to spare; a disc whose SYSTEM.CNF
+                     extent lies beyond the window simply yields ""
+                     and the title fallback applies, as it did when
+                     the raw path was refused. */
+                  private String readIsoSerialViaResolver(Uri docUri) {
+                      InputStream in = null;
+                      try {
+                          in = getContentResolver().openInputStream(docUri);
+                          if (in == null) return "";
+                          final int cap = 4 * 1024 * 1024;
+                          java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                          byte[] buf = new byte[65536];
+                          int n;
+                          while (bos.size() < cap && (n = in.read(buf, 0, Math.min(buf.length, cap - bos.size()))) > 0) {
+                              bos.write(buf, 0, n);
+                          }
+                          byte[] img = bos.toByteArray();
+                          if (img.length < 40000) return "";
+                          int[][] layouts = { {2048, 0}, {2352, 16}, {2352, 24}, {2336, 8} };
+                          for (int i = 0; i < layouts.length; i++) {
+                              String s = readIsoSerialLayoutBytes(img, layouts[i][0], layouts[i][1]);
+                              if (s != null && !s.isEmpty()) return s;
+                          }
+                      } catch (Exception ignored) {
+                      } finally {
+                          try { if (in != null) in.close(); } catch (Exception ignored) {}
+                      }
+                      return "";
+                  }
+
+                  /* readIsoSerialLayout over an in-memory window —
+                     identical scan, byte[] sector reads. */
+                  private String readIsoSerialLayoutBytes(byte[] img, int sector, int dataOff) throws Exception {
+                      byte[] pvd = readSectorDataBytes(img, 16, sector, dataOff);
+                      if (pvd == null || (pvd[0] & 0xFF) != 1) return "";
+                      if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1') return "";
+                      long rootExtent = le32(pvd, 156 + 2);
+                      long rootSize = le32(pvd, 156 + 10);
+                      if (rootExtent <= 0 || rootSize <= 0) return "";
+                      long[] cnf = null;
+                      long chunks = (rootSize + 2047) / 2048;
+                      if (chunks > 16) chunks = 16;
+                      for (long s = 0; s < chunks && cnf == null; s++) {
+                          byte[] dir = readSectorDataBytes(img, rootExtent + s, sector, dataOff);
+                          if (dir == null) break;
+                          int pos = 0;
+                          while (pos + 33 < 2048) {
+                              int len = dir[pos] & 0xFF;
+                              if (len == 0 || len < 33 || pos + len > 2048) break;
+                              int nameLen = dir[pos + 32] & 0xFF;
+                              if (nameLen > 0 && pos + 33 + nameLen <= 2048) {
+                                  String name = new String(dir, pos + 33, nameLen, "ISO-8859-1");
+                                  if (name.equalsIgnoreCase("SYSTEM.CNF;1") || name.equalsIgnoreCase("SYSTEM.CNF")) {
+                                      cnf = new long[] { le32(dir, pos + 2), le32(dir, pos + 10) };
+                                      break;
+                                  }
+                              }
+                              pos += len;
+                          }
+                      }
+                      if (cnf == null || cnf[0] <= 0) return "";
+                      byte[] data = readSectorDataBytes(img, cnf[0], sector, dataOff);
+                      if (data == null) return "";
+                      int use = (int) Math.min(cnf[1] > 0 ? cnf[1] : 2048, 2048);
+                      String text = new String(data, 0, use, "ISO-8859-1");
+                      return parseBootSerial(text);
+                  }
+
+                  private byte[] readSectorDataBytes(byte[] img, long sectorIndex, int sector, int dataOff) {
+                      long off = sectorIndex * (long) sector + dataOff;
+                      if (off < 0 || off + 2048 > img.length) return null;
+                      byte[] buf = new byte[2048];
+                      System.arraycopy(img, (int) off, buf, 0, 2048);
+                      return buf;
                   }
 
                   /* The data file a .cue sheet points at (its
@@ -2609,6 +2866,17 @@ jobs:
                               deliverClosedOutcome(closedOutcomeSystem, closedOutcomeReason);
                               scheduleClosedWatchdog();
                           }
+                          /* v2.0.5: same third trigger for a pending
+                             clean outcome — a page that (re)loaded
+                             while the player was up (e.g. the Back-
+                             key escape reloads it) gets the outcome
+                             delivered into the fresh page, and the
+                             fresh page's init() also renders the
+                             natively-written store as backup. */
+                          if (outcomePending && !outcomeDelivered) {
+                              deliverPendingOutcome();
+                              scheduleOutcomeWatchdog();
+                          }
                           if (pendingAuthUrl != null) {
                               final String u = pendingAuthUrl; pendingAuthUrl = null;
                               forwardAuth(u);
@@ -2672,34 +2940,51 @@ jobs:
                       /* The play session is over: release the
                          play-in-place descriptor (v2.0.1). */
                       closeDirectGameFd();
-                      if (webView != null) {
-                          webView.post(new Runnable() {
+                      /* v2.0.5: hand the outcome to the probe-and-
+                         retry delivery (deliverPendingOutcome) instead
+                         of the one-shot evaluateJavascript this block
+                         used to post — a single unconfirmed call that
+                         could be lost silently, and whose companion
+                         showScreen('library') call named a function
+                         that is not a window global, so the library
+                         stayed hidden even when the outcome landed.
+                         The durable store was already written by
+                         reportPlayerOutcome itself; this delivery is
+                         what puts the text on the visible screen. */
+                      String oSystem, oKind, oReason;
+                      synchronized (MainActivity.class) {
+                          oSystem = pendingOutcomeSystem;
+                          oKind = pendingOutcomeKind;
+                          oReason = pendingOutcomeReason;
+                          pendingOutcomeSystem = null;
+                          pendingOutcomeKind = null;
+                          pendingOutcomeReason = null;
+                      }
+                      if (oKind != null) {
+                          outcomeSystem = oSystem;
+                          outcomeKind = oKind;
+                          outcomeReason = oReason;
+                          outcomeAttempt = 0;
+                          outcomeDelivered = false;
+                          outcomeProbeOutstanding = false;
+                          outcomePending = true;
+                          deliverPendingOutcome();
+                          scheduleOutcomeWatchdog();
+                      } else if (webView != null) {
+                          /* No outcome recorded (a silent return):
+                             still bring the library forward — through
+                             the window global this time, twice, so a
+                             page mid-load gets the second call. */
+                          webView.evaluateJavascript(
+                              "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
+                          mainHandler.postDelayed(new Runnable() {
                               @Override public void run() {
-                                  /* A player outcome to announce: the
-                                     player's own speech may be silent
-                                     on the TV, so the page says it
-                                     through TalkBack when we return. */
-                                  String oSystem, oKind, oReason;
-                                  synchronized (MainActivity.class) {
-                                      oSystem = pendingOutcomeSystem;
-                                      oKind = pendingOutcomeKind;
-                                      oReason = pendingOutcomeReason;
-                                      pendingOutcomeSystem = null;
-                                      pendingOutcomeKind = null;
-                                      pendingOutcomeReason = null;
-                                  }
-                                  if (oKind != null) {
+                                  if (webView != null) {
                                       webView.evaluateJavascript(
-                                          "try{if(window.handlePlayerOutcome)window.handlePlayerOutcome('" +
-                                          escapeJs(oSystem) + "','" + escapeJs(oKind) + "','" +
-                                          escapeJs(oReason) + "');}catch(e){}",
-                                          null);
+                                          "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
                                   }
-                                  webView.evaluateJavascript(
-                                      "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
-                                      null);
                               }
-                          });
+                          }, 800);
                       }
                   }
                   /* Silent death: the player launched, but no outcome
@@ -3192,6 +3477,41 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* Pending-outcome delivery state (v2.0.5): a CLEAN
+                 player outcome (failed / stopped / hang / no
+                 picture) used to be handed to the page by ONE
+                 evaluateJavascript posted from onResume — no probe,
+                 no retry, no confirmation. When it was lost, the
+                 library never showed the report (the player's own
+                 speech, which needs no page, still played — the
+                 exact split Justin reported on v2.0.3 and v2.0.4).
+                 This mirrors the closed-outcome machinery above
+                 (F1/F2, the delivery that demonstrably put the
+                 banner on his library screen in v2.0.0/v2.0.1):
+                 probe for the page handler, retry under a watchdog,
+                 onPageFinished as a third trigger, delivered-flag
+                 against doubles. It delivers the REAL outcome kind,
+                 not a synthesized "closed". */
+              private boolean outcomePending = false;
+              private boolean outcomeDelivered = false;
+              private String outcomeSystem = null;
+              private String outcomeKind = null;
+              private String outcomeReason = null;
+              private int outcomeAttempt = 0;
+              private int outcomeProbeToken = 0;
+              private boolean outcomeProbeOutstanding = false;
+              private final Runnable outcomeWatchdog = new Runnable() {
+                  @Override public void run() {
+                      if (!outcomePending || outcomeDelivered) return;
+                      outcomeAttempt++;
+                      if (outcomeAttempt > 20) { finishOutcomeDelivery(); return; }
+                      if (!outcomeProbeOutstanding) {
+                          deliverPendingOutcome();
+                      }
+                      scheduleOutcomeWatchdog();
+                  }
+              };
+
               private void scheduleClosedWatchdog() {
                   mainHandler.removeCallbacks(closedOutcomeWatchdog);
                   mainHandler.postDelayed(closedOutcomeWatchdog, 600);
@@ -3204,6 +3524,63 @@ jobs:
                   closedOutcomeAttempt = 0;
                   closedProbeOutstanding = false;
                   mainHandler.removeCallbacks(closedOutcomeWatchdog);
+              }
+
+              private void scheduleOutcomeWatchdog() {
+                  mainHandler.removeCallbacks(outcomeWatchdog);
+                  mainHandler.postDelayed(outcomeWatchdog, 600);
+              }
+
+              private void finishOutcomeDelivery() {
+                  outcomePending = false;
+                  outcomeSystem = null;
+                  outcomeKind = null;
+                  outcomeReason = null;
+                  outcomeAttempt = 0;
+                  outcomeProbeOutstanding = false;
+                  mainHandler.removeCallbacks(outcomeWatchdog);
+              }
+
+              /* Deliver the pending outcome to the page (v2.0.5).
+                 First brings the library screen forward through the
+                 page's window-global __showLibrary: the bare
+                 showScreen('library') call this replaces could
+                 never work — showScreen lives inside the page
+                 script's own scope, not on window, in every version
+                 — so after a clean failure the outcome line was set
+                 inside a still-hidden library screen, and the Back
+                 key escape reloaded the page before init() ever
+                 rendered the stored report (init did not render it
+                 at all). The two evaluateJavascript calls queue in
+                 order, so the library is shown before the outcome
+                 lands in it. */
+              private void deliverPendingOutcome() {
+                  if (!outcomePending || outcomeDelivered || webView == null) return;
+                  if (outcomeAttempt > 20) { finishOutcomeDelivery(); return; }
+                  if (outcomeProbeOutstanding) return;
+                  outcomeProbeOutstanding = true;
+                  final int token = ++outcomeProbeToken;
+                  webView.evaluateJavascript(
+                      "(typeof window.handlePlayerOutcome === 'function') ? '1' : '0'",
+                      new ValueCallback<String>() {
+                          @Override public void onReceiveValue(String value) {
+                              outcomeProbeOutstanding = false;
+                              if (token != outcomeProbeToken || !outcomePending || outcomeDelivered) return;
+                              if ("\"1\"".equals(value) || "1".equals(value)) {
+                                  webView.evaluateJavascript(
+                                      "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
+                                  webView.evaluateJavascript(
+                                      "try{if(window.handlePlayerOutcome)window.handlePlayerOutcome('" +
+                                      escapeJs(outcomeSystem) + "','" + escapeJs(outcomeKind) + "','" +
+                                      escapeJs(outcomeReason) + "');}catch(e){}", null);
+                                  outcomeDelivered = true;
+                                  finishOutcomeDelivery();
+                              } else {
+                                  outcomeAttempt++;
+                                  scheduleOutcomeWatchdog();
+                              }
+                          }
+                      });
               }
 
               /* The page may not be loaded yet when we come back
@@ -3625,6 +4002,7 @@ jobs:
               protected void onDestroy() {
                   if (instance == this) instance = null;
                   try { mainHandler.removeCallbacks(closedOutcomeWatchdog); } catch (Exception ignored) {}
+                  try { mainHandler.removeCallbacks(outcomeWatchdog); } catch (Exception ignored) {}
                   try { if (closedTts != null) { closedTts.stop(); closedTts.shutdown(); closedTts = null; } } catch (Exception ignored) {}
                   try { if (crashTts != null) { crashTts.stop(); crashTts.shutdown(); crashTts = null; } } catch (Exception ignored) {}
                   try { if (webView != null) webView.destroy(); } catch (Exception ignored) {}
