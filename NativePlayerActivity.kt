@@ -486,6 +486,49 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 logGxVariable(key, hw)
                 return hw
             }
+            if (gameSystem == "segaMD" || gameSystem == "segaMS" || gameSystem == "segaGG") {
+                // v2.1.16: GX's sound settings, answered
+                // explicitly with the engine's own factory
+                // defaults (libretro_core_options.h
+                // default_value, cross-checked against the
+                // config init and the parse fallbacks in GX's
+                // libretro.c). Why explicit: GX's
+                // check_variables() declares ONE
+                // struct retro_variable, zeroed once, and
+                // reuses it for every key, resetting .value
+                // only before two unrelated keys. The one GX
+                // key this frontend answers, system_hw (asked
+                // before all the sound keys), leaves .value
+                // pointing at "mega drive / genesis"; every
+                // later "unset" answer leaves that stale
+                // pointer in place — libretro-kmp correctly
+                // returns false and writes nothing — and GX,
+                // ignoring the return value, atoi()s the stale
+                // string: all four volume settings became 0
+                // and both sound chips ran volume-zeroed
+                // (full-rate digital silence, peak=0, on both
+                // core builds). Answering here overwrites
+                // .value with a clean numeric string at the
+                // exact asks GX atoi()s. sound_output and
+                // ym2612 ride along: the same stale pointer
+                // made ym2612 fall through to the enhanced
+                // chip instead of the discrete factory
+                // default. The v2.1.15 log now shows these
+                // explicit values on device.
+                val gxDefault = when (key) {
+                    "genesis_plus_gx_psg_preamp" -> "150"
+                    "genesis_plus_gx_fm_preamp" -> "100"
+                    "genesis_plus_gx_cdda_volume" -> "100"
+                    "genesis_plus_gx_pcm_volume" -> "100"
+                    "genesis_plus_gx_sound_output" -> "stereo"
+                    "genesis_plus_gx_ym2612" -> "mame (ym2612)"
+                    else -> null
+                }
+                if (gxDefault != null) {
+                    logGxVariable(key, gxDefault)
+                    return gxDefault
+                }
+            }
             if (gameSystem != "psx") {
                 // v2.1.15: for Sega systems every other GX key
                 // lands here — record the (unset) answer for the
