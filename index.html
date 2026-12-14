@@ -128,7 +128,6 @@
       <button type="button" id="rescanFolderBtn">Rescan folder</button>
     </div>
     <p class="note" id="romsFolderNote">Pick the folder where your games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
-    <p class="note">Controls: hold the remote sideways, top to the left. The D-pad moves: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is A, channel down is B. Tap OK for Start and pause. Tap Back to roll. Hold Back and press OK for Y, channel up for L, channel down for R. Double tap channel down to hold run on or off. PlayStation: channel up is Cross, channel down is Circle, tap Back is Triangle, hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad. Quick save is 1, quick load is 2.</p>
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
@@ -813,10 +812,20 @@
   // wins and is cached under the key exactly as before.
   function coverNameVariants(lname) {
     var suffixes = ['', ' (USA)', ' (USA, Europe)', ' (Europe)', ' (World)', ' (Japan)'];
+    var bases = [lname];
+    // The catalog files titles that start with "The" as
+    // "<rest>, The" (e.g. "Legend of Zelda, The (USA)"), so
+    // try the full variant set from that base too, after the
+    // plain title's own variants.
+    if (lname.indexOf('The ') === 0 && lname.length > 4) {
+      bases.push(lname.slice(4) + ', The');
+    }
     var out = [];
-    for (var i = 0; i < suffixes.length; i++) {
-      var v = lname + suffixes[i];
-      if (out.indexOf(v) === -1) out.push(v);
+    for (var b = 0; b < bases.length; b++) {
+      for (var i = 0; i < suffixes.length; i++) {
+        var v = bases[b] + suffixes[i];
+        if (out.indexOf(v) === -1) out.push(v);
+      }
     }
     return out;
   }
