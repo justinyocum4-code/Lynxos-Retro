@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.9'
+        default: '2.0.10'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '59'
+        default: '60'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The old crash message that kept reappearing in Last game report is gone for good: a crash record left over from an earlier version was being posted again every time the app opened, covering the new report — a crash record is now shown once and then cleared, and reports written by older versions are discarded the first time this version runs. The performance summary now appears after any normal play session, and it also names the way the game was opened and the average speed of the worst 10 seconds. PlayStation 2 games from your ROMs folder play from the copy our app saves (made once, announced, then reused) when the direct way of opening is refused, instead of through a held-open link — so during play the disc is read from the fastest storage on the device. This does not raise the top speed the game engine itself can reach in heavy scenes; it removes the last app-side variable in how the game is read. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
+        default: 'Leaving a game to do something else is no longer reported as the game closing unexpectedly: the app now keeps track of each play session, so it can tell the difference between you walking away from a running game (or the phone putting the app aside while you were elsewhere) and a game that truly vanished without a word. A game that really crashes still reports exactly as before. The performance summary is now saved as you play — refreshed about every ten seconds — so it is always waiting in Last game report when you come back, however the game ended: leaving normally, swiping the app away, or the phone closing it in the background. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
 
 jobs:
   build:
@@ -831,6 +831,27 @@ jobs:
                  a leftover record must never outlive the build that
                  wrote it (see migrateReportStore). */
               private static final String LAST_REPORT_VERSION_KEY = "lastGameReportVersion";
+              /* v2.0.10: session accounting. Every launch mints a
+                 session id (the launch marker's own timestamp,
+                 minted in launchNativePlayer) and mirrors it in
+                 PLAYER_SESSION_KEY; every write to the report
+                 store stamps the session it belongs to in
+                 LAST_REPORT_SESSION_KEY (the player's incremental
+                 summary, an outcome stored by reportPlayerOutcome,
+                 a crash report — the crash's session is still the
+                 mirrored one, because a dead process never
+                 launched another). PLAYER_LIFECYCLE_END_KEY is
+                 the player's own stamp, written when it leaves
+                 the foreground peacefully (see the player's
+                 onPause/onDestroy). Together they let
+                 checkSilentPlayerDeath stand down for any
+                 session that left a trace, instead of composing
+                 "closed unexpectedly" for a user who simply
+                 walked away from a running game (the v2.0.9
+                 false report). */
+              private static final String PLAYER_SESSION_KEY = "playerSessionId";
+              private static final String LAST_REPORT_SESSION_KEY = "lastGameReportSession";
+              private static final String PLAYER_LIFECYCLE_END_KEY = "playerLifecycleEnd";
               /* Crash recorder (v1.4.9): the native bridge writes a
                  crash report to filesDir/n64-crash.txt when the N64
                  player dies in native code. The file is never
@@ -856,6 +877,15 @@ jobs:
                  Last-game line can name it ("parallel" / "mupen";
                  "" for PlayStation, which has no core choice). */
               private static void setPlayerLaunchMarker(String system, String core, String title) {
+                  setPlayerLaunchMarker(system, core, title, System.currentTimeMillis());
+              }
+              /* v2.0.10: the marker's trailing timestamp IS the
+                 session id — launchNativePlayer mints it, passes
+                 it to the player as an intent extra, and it is
+                 mirrored in PLAYER_SESSION_KEY so store writes
+                 can attribute their report to this session even
+                 after the marker itself is cleared. */
+              private static void setPlayerLaunchMarker(String system, String core, String title, long sessionId) {
                   try {
                       MainActivity a = instance;
                       if (a == null) return;
@@ -865,10 +895,23 @@ jobs:
                          later still leaves it behind. A fresh launch
                          also clears the previous bridge step. */
                       a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(PLAYER_LAUNCH_KEY, system + "|" + (core == null ? "" : core) + "|" + title + "|" + System.currentTimeMillis())
+                          .putString(PLAYER_LAUNCH_KEY, system + "|" + (core == null ? "" : core) + "|" + title + "|" + sessionId)
+                          .putLong(PLAYER_SESSION_KEY, sessionId)
                           .remove(PLAYER_BRIDGE_STEP_KEY)
                           .commit();
                   } catch (Exception ignored) {}
+              }
+              /* The session the next report-store write belongs
+                 to: the most recently launched session (see
+                 PLAYER_SESSION_KEY). 0 when no session has ever
+                 launched — a 0 stamp can never match a real
+                 marker, so it stands nothing down. */
+              private static long currentReportSession() {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null) return 0;
+                      return a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getLong(PLAYER_SESSION_KEY, 0);
+                  } catch (Exception ignored) { return 0; }
               }
               public static void clearPlayerLaunchMarker() {
                   try {
@@ -925,11 +968,14 @@ jobs:
                       String record = display + " — " + title + " — closed unexpectedly. " + reason + " " + when;
                       /* v2.0.4: the same record is also the stored
                          game report — this one the page actually
-                         reads (see LAST_REPORT_KEY). */
+                         reads (see LAST_REPORT_KEY). v2.0.10: the
+                         write is stamped with its session, like
+                         every store write. */
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                           .putString(LAST_CLOSE_KEY, record)
                           .putString(LAST_REPORT_KEY, record)
-                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode()).commit();
+                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode())
+                          .putLong(LAST_REPORT_SESSION_KEY, currentReportSession()).commit();
                   } catch (Exception ignored) {}
               }
               /* v2.0.4: store a game report as the durable,
@@ -941,7 +987,8 @@ jobs:
                   try {
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                           .putString(LAST_REPORT_KEY, text)
-                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode()).commit();
+                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode())
+                          .putLong(LAST_REPORT_SESSION_KEY, currentReportSession()).commit();
                   } catch (Exception ignored) {}
               }
               /* v2.0.9: this build's own version code, read from
@@ -983,6 +1030,14 @@ jobs:
                           .remove(LAST_REPORT_KEY)
                           .remove(LAST_CLOSE_KEY)
                           .remove(CRASH_DISMISSED_PS2_KEY)
+                          /* v2.0.10: the session-accounting keys
+                             belong to the old build's sessions too —
+                             a leftover lifecycle stamp or session
+                             mirror must never account for a session
+                             of this build. */
+                          .remove(LAST_REPORT_SESSION_KEY)
+                          .remove(PLAYER_SESSION_KEY)
+                          .remove(PLAYER_LIFECYCLE_END_KEY)
                           .putInt(LAST_REPORT_VERSION_KEY, current);
                       e.commit();
                       try { new File(getFilesDir(), PS2_CRASH_FILE).delete(); } catch (Exception ignored) {}
@@ -1035,7 +1090,11 @@ jobs:
                   @JavascriptInterface
                   public void clearLastGameReport() {
                       try {
-                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().remove(LAST_REPORT_KEY).apply();
+                          /* v2.0.10: the session stamp goes with
+                             the report — a dismissed report must
+                             not keep accounting for its session. */
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(LAST_REPORT_KEY).remove(LAST_REPORT_SESSION_KEY).apply();
                       } catch (Exception ignored) {}
                   }
                   /* The page records the exact outcome text it
@@ -1372,6 +1431,12 @@ jobs:
                          page-driven flows — the player falls back
                          to naming the channel from the file path. */
                       lastLaunchRoute = pendingPlayRoute;
+                      /* v2.0.10: this play session's id — the
+                         launch marker's timestamp, minted here so
+                         the marker, the pref mirror and the
+                         player's intent extra all carry the SAME
+                         value (see setPlayerLaunchMarker). */
+                      long sessionId = System.currentTimeMillis();
                       Intent i;
                       if ("n64".equals(nativeSystem)) {
                           /* v1.5.0: Mupen GLES3 is the first-choice
@@ -1398,10 +1463,11 @@ jobs:
                       }
                       i.putExtra("gamePath", gameFile.getAbsolutePath());
                       i.putExtra("gameTitle", nativeTitle);
+                      i.putExtra("sessionId", sessionId);
                       startActivity(i);
                       gamePlaying = true;
                       nativePlayerLaunched = true;
-                      setPlayerLaunchMarker(nativeSystem, "n64".equals(nativeSystem) ? nativeCore : "", nativeTitle);
+                      setPlayerLaunchMarker(nativeSystem, "n64".equals(nativeSystem) ? nativeCore : "", nativeTitle, sessionId);
                   }
                   @JavascriptInterface
                   public void nativeCancel() {
@@ -3192,6 +3258,53 @@ jobs:
                       core = "";
                       title = marker.substring(firstPipe + 1, lastPipe);
                   }
+                  /* v2.0.10: stand down when this session left a
+                     trace. Through v2.0.9 this check composed
+                     "closed unexpectedly" for ANY marker that
+                     survived to a resume — including a session
+                     the user simply walked away from (Justin
+                     left a running game to send a message; the
+                     system reaped the backgrounded app, and the
+                     next launch presented a silent-death report
+                     instead of the performance summary he should
+                     have found). A session is ACCOUNTED FOR, and
+                     this check clears its marker and says
+                     nothing, when any of these holds for the
+                     marker's own session id (its timestamp):
+                       - the player stamped a peaceful lifecycle
+                         end (it was paused/destroyed — the user
+                         left, or the system retired a backgrounded
+                         activity; a mid-play native death gets
+                         neither callback);
+                       - a report stamped with this session is
+                         already in the store (the player's
+                         incremental performance summary, or a
+                         crash report the crash check just stored
+                         — that path composes its own report);
+                       - an unconsumed PS2 crash record is still
+                         on disk (the crash check will deliver
+                         it; composing a vaguer message over it
+                         would only bury the real one).
+                     "Closed unexpectedly" is now composed ONLY
+                     for a session that left no trace at all. */
+                  try {
+                      android.content.SharedPreferences sp =
+                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE);
+                      boolean accounted = false;
+                      if (sp.getLong(PLAYER_LIFECYCLE_END_KEY, 0) == when) accounted = true;
+                      if (!accounted) {
+                          String storedReport = sp.getString(LAST_REPORT_KEY, "");
+                          if (sp.getLong(LAST_REPORT_SESSION_KEY, 0) == when
+                                  && storedReport != null && !storedReport.isEmpty()) {
+                              accounted = true;
+                          }
+                      }
+                      if (!accounted && "ps2".equals(system)) {
+                          File cf = new File(getFilesDir(), PS2_CRASH_FILE);
+                          if (cf.exists() && cf.length() > 0) accounted = true;
+                      }
+                      if (accounted) { clearPlayerLaunchMarker(); return; }
+                  } catch (Exception ignored) {}
                   final String stage = getPlayerLoadStage();
                   /* F4b: the bridge step is read BEFORE the marker is
                      cleared (clearing also removes the step). */
