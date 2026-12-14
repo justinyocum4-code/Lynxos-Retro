@@ -15,7 +15,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
@@ -60,9 +59,11 @@ import java.util.concurrent.atomic.AtomicLong
  * X, Back-held chords give Y / L / R, mute is Select, and holding Back alone
  * for half a second leaves the game. A standard gamepad (Switch controller)
  * works with its own buttons, no rotation. On a touchscreen device (the
- * tablet) there is also an on-screen touch controller: D-pad bottom-left,
- * action diamond bottom-right, Start/Select bottom-centre, L1/R1 top
- * corners. It is hidden on the TV, which has no touchscreen.
+ * tablet) there is also an on-screen touch controller shaped like the
+ * pad of the system being played (v2.1.0): D-pad bottom-left, that
+ * console's own buttons bottom-right and bottom-centre, and shoulders
+ * in the top corners where the real pad has them. It is hidden on the
+ * TV, which has no touchscreen.
  */
 class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
 
@@ -196,9 +197,6 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private var tts: TextToSpeech? = null
-    private var pendingSpeak: String? = null
-
     private val paint = Paint().apply { isFilterBitmap = false }
 
     // Video thread (v1.4.13): the canvas draw (lockCanvas /
@@ -207,7 +205,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // inside onVideoFrame, plausibly 5-15 ms of the 25 ms frame.
     // It now runs on a dedicated HandlerThread, "lynxos-native-video",
     // chosen over the UI thread so a slow draw can never stall UI
-    // input/Toast/TTS and the thread's lifecycle is owned here
+    // input/Toast, and the thread's lifecycle is owned here
     // (start in startLoop, stop in finishPlayer) instead of
     // depending on the main looper. The emulation thread only does
     // the cheap setPixels (~0.1-0.3 ms for 320x240) and posts the
@@ -245,7 +243,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // Video-state diagnostics: frames the core delivered vs frames
     // actually posted to the surface. If the game runs (sound) but
     // nothing is drawn, these two counts name the layer without
-    // logcat — the 5 s check below speaks the difference.
+    // logcat — the 5 s check below reports the difference.
     private val framesPresented = AtomicInteger(0)
     private val framesDrawn = AtomicInteger(0)
     private val surfaceReady = AtomicBoolean(false)
@@ -263,14 +261,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // thread advances loadStage ("starting the player" ->
     // "copying the game core" -> "loading the game" -> "running")
     // as it works, and any advance restarts the idle clock. A
-    // check with no advance announces "still loading" (Toast +
-    // TTS, the TV's own speech may be silent) and counts one idle
-    // check; four idle checks in a row — 120 s with no observable
-    // progress at all — still means a genuinely stuck load, so the
-    // old warning + 5 s delayed finish fires. The finish is
-    // delayed 5 s after the warning and guarded on running still
-    // being false: finishPlayer stops TTS, so finishing
-    // immediately would cut the warning off unheard.
+    // check with no advance announces "still loading" (a Toast)
+    // and counts one idle check; four idle checks in a row —
+    // 120 s with no observable progress at all — still means a
+    // genuinely stuck load, so the old warning + 5 s delayed
+    // finish fires. The finish is delayed 5 s after the warning
+    // and guarded on running still being false, so the warning
+    // Toast gets its time on screen before the player closes.
     private var watchdogIdleChecks = 0
     private var watchdogLastStage = "starting the player"
 
@@ -286,7 +283,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         } else {
             watchdogIdleChecks++
             if (watchdogIdleChecks >= WATCHDOG_MAX_IDLE_CHECKS) {
-                speakAndToast("The ${systemLabel()} game is taking too long to start.")
+                showToast("The ${systemLabel()} game is taking too long to start.")
                 mainHandler.postDelayed({
                     if (!running.get() && !closed.get()) {
                         reportOutcome("hang", "The game did not start after two and a half minutes.", hard = true)
@@ -295,7 +292,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 }, 5000L)
                 return
             }
-            speakAndToast("Still loading $gameTitle. Please wait.")
+            showToast("Still loading $gameTitle. Please wait.")
         }
         mainHandler.postDelayed(this, WATCHDOG_CHECK_MS)
         }
@@ -318,7 +315,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     "No video frames from the game."
                 else
                     "The game screen is not ready."
-                speakAndToast("The game is running but no picture has been drawn yet. $reason")
+                showToast("The game is running but no picture has been drawn yet. $reason")
                 reportOutcome("novideo", reason, hard = false)
                 Log.w(TAG, "video check: presented=$presented drawn=$drawn surfaceReady=${surfaceReady.get()}")
             } else {
@@ -327,19 +324,18 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Speak AND show a Toast: the TV's own text-to-speech may be
-     * silent, so speech alone can vanish unheard. TalkBack reads
-     * Toasts aloud, so the Toast is the channel that still works. */
-    private fun speakAndToast(text: String) {
-        speak(text)
+    /** Show a Toast: the player's text channel (v2.1.0 — the
+     * player makes no speech of its own anymore; TalkBack reads
+     * Toasts, so the words still reach a listener, without the
+     * app's TTS contending with the game's audio). */
+    private fun showToast(text: String) {
         runOnUiThread {
             try { Toast.makeText(this, text, Toast.LENGTH_LONG).show() } catch (e: Exception) { }
         }
     }
 
     /** Report this player's outcome back to MainActivity so the page
-     * can announce it through TalkBack when the player closes (the
-     * player's own speech may be silent on the TV). Soft outcomes
+     * can show it as text when the player closes. Soft outcomes
      * (the video warning) only stick when nothing is set yet; hard
      * ones (failures, stops, hangs) overwrite. MainActivity owns
      * the rule; this just forwards. */
@@ -652,16 +648,6 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         setContentView(root)
         addTouchOverlay(root)
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-                pendingSpeak?.let { text ->
-                    pendingSpeak = null
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                }
-            }
-        }
-
         loadThread = Thread {
             try {
                 setLoadStage("starting the player")
@@ -716,73 +702,33 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                         val fps = c.avInfo.timing.fps
                         val sampleRate = c.avInfo.timing.sampleRate.toInt()
                         runOnUiThread { startAudio(sampleRate) }
-                        speak("Now playing $gameTitle, ${systemLabel()}. " + controlSummary())
                         startLoop(fps)
                     }
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
-                // Speak the reason, like the N64 player does: a bare
-                // "Could not start" leaves Justin guessing. libretro-kmp
-                // throws with the load failure as its message. The
-                // reason also goes back to the page (reportOutcome),
-                // because the player's own speech may be silent on
-                // the TV — and the Toast carries the full text, not
-                // the short version, for the same reason.
+                // Show the reason: a bare "Could not start" leaves
+                // Justin guessing. libretro-kmp throws with the load
+                // failure as its message. The reason also goes back
+                // to the page (reportOutcome), and the Toast carries
+                // the full text, not a short version.
                 val baseReason = e.message?.takeIf { it.isNotBlank() } ?: "The game could not be started."
                 // v1.6.1: name the stage it failed at — the
                 // libretro-kmp message itself stays verbatim after
                 // the prefix, so the Toast still carries the exact
                 // failure ("Can't open the core ..." vs "The core
                 // failed to load ..."). The prefixed reason goes
-                // into both the Toast/speak and reportOutcome.
+                // into both the Toast and reportOutcome.
                 val reason = "While $loadStage: $baseReason"
                 reportOutcome("failed", reason, hard = true)
                 runOnUiThread {
                     Toast.makeText(this, "Could not start $gameTitle. $reason", Toast.LENGTH_LONG).show()
-                    speak("Could not start $gameTitle. $reason")
                     finishPlayerDelayed()
                 }
             }
         }
         loadThread?.start()
         mainHandler.postDelayed(startWatchdog, WATCHDOG_CHECK_MS)
-    }
-
-    private fun controlSummary(): String {
-        // Describes THIS player's map: remote held sideways,
-        // channel-up A, channel-down B, OK Start, Back tap X,
-        // Back+OK Y, Back+channel-up L, Back+channel-down R, mute
-        // Select, Back held alone half a second to leave. The
-        // two-button systems (Game Boy, Atari) only need A/B/Start,
-        // so they get the short version; SNES/GBA/Genesis use the
-        // shoulders too. Genesis: RetroPad X is the C button.
-        val base = "Hold the remote sideways, top to the left. " +
-            "Channel up is A, channel down is B. Tap OK for Start. "
-        val leave = "Hold Back alone for half a second to leave."
-        return when (gameSystem) {
-            "psx" -> base + "Tap Back is Triangle. Hold Back and press OK for Square, " +
-                "channel up for L1, channel down for R1. " + leave
-            "snes", "gba" -> base + "Tap Back is X. Hold Back and press OK for Y, " +
-                "channel up for L, channel down for R. " + leave
-            "segaMD", "segaMS", "segaGG" -> base + "Tap Back is C. " + leave
-            else -> base + leave
-        } + if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-            " On this tablet there are also touch buttons on the screen: D-pad bottom left, action buttons bottom right."
-        } else ""
-    }
-
-    private fun speak(text: String) {
-        val t = tts
-        if (t != null) {
-            try {
-                t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "speak failed", e)
-            }
-        }
-        pendingSpeak = text
     }
 
     /** Copies the bundled core .so from assets to internal storage (dlopen needs a real file).
@@ -944,7 +890,6 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     reportOutcome("stopped", reason, hard = true)
                     runOnUiThread {
                         Toast.makeText(this, "The game stopped. $reason", Toast.LENGTH_LONG).show()
-                        speak("The game stopped. $reason")
                         finishPlayerDelayed()
                     }
                     return@Thread
@@ -1200,149 +1145,278 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * touchscreen — the Onn TV has none, so it stays clean there.
      * Buttons sit at the screen edges and never cover the middle
      * of the picture. Fixed positions, same every time, so the
-     * layout can be learned by feel. No speech per press. */
+     * layout can be learned by feel. No speech per press.
+     *
+     * v2.1.0: the pad is the pad of the system being played, not
+     * one generic slab. The D-pad (bottom-left) is the same
+     * everywhere; the action cluster (bottom-right), the centre
+     * row and the shoulders follow the real controller:
+     *   NES / GB / GBC — A and B only, Start + Select, no shoulders.
+     *   SNES — X/Y/A/B diamond, Start + Select, L + R.
+     *   GBA — A and B, Start + Select, L + R.
+     *   Genesis — A/B/C in a row, Start (the 3-button pad).
+     *   Master System — 1 and 2 in a row, Pause.
+     *   Game Gear — 1 and 2 in a row, Start.
+     *   Atari 2600 — one Fire button, Game Select + Game Reset.
+     *   PlayStation — shape diamond, Start + Select, L1/R1 + L2/R2.
+     * Every button holds the same RetroPad id the remote and
+     * gamepad maps already send; only the set of buttons, their
+     * labels and their places change. The Sega wirings follow
+     * the Genesis Plus GX core's own binds (Genesis A is
+     * RetroPad Y, B is B, C is A; Master System / Game Gear 1
+     * is RetroPad B and 2 is RetroPad A; SMS Pause and GG Start
+     * are both RetroPad Start), so each button does what its
+     * label says in the core. */
     private fun addTouchOverlay(root: FrameLayout) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
+        addDpad(root)
+        addActionCluster(root)
+        addCenterRow(root)
+        addShoulders(root)
+    }
 
-        // D-pad, bottom-left. The tablet is held upright, so the
-        // top button is game Up — unlike the remote, which is held
-        // sideways and rotates its keys. The buttons feed the same
-        // RetroPad direction ids the remote's rotated map produces.
+    /** One button of a RelativeLayout cluster (the D-pad, the
+     * action diamond): [place] positions it, [button] is the
+     * RetroPad id it holds while touched. */
+    private fun clusterButton(
+        parent: RelativeLayout,
+        text: String,
+        description: String,
+        button: JoypadButton,
+        place: RelativeLayout.LayoutParams.() -> Unit
+    ) {
+        val b = touchButton(text, description) { down ->
+            if (down) pressed.add(button) else pressed.remove(button)
+        }
+        b.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply(place)
+        parent.addView(b)
+    }
+
+    /** D-pad, bottom-left — identical on every system's pad.
+     * The tablet is held upright, so the top button is game Up —
+     * unlike the remote, which is held sideways and rotates its
+     * keys. The buttons feed the same RetroPad direction ids the
+     * remote's rotated map produces. */
+    private fun addDpad(root: FrameLayout) {
         val dpad = RelativeLayout(this)
         dpad.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
             Gravity.BOTTOM or Gravity.START).apply {
             leftMargin = dp(16)
             bottomMargin = dp(16)
         }
-        val dpadUp = touchButton("▲", "D-pad up") { down ->
-            if (down) pressed.add(JoypadButton.UP) else pressed.remove(JoypadButton.UP)
-        }
-        dpadUp.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        clusterButton(dpad, "▲", "D-pad up", JoypadButton.UP) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        val dpadDown = touchButton("▼", "D-pad down") { down ->
-            if (down) pressed.add(JoypadButton.DOWN) else pressed.remove(JoypadButton.DOWN)
-        }
-        dpadDown.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        clusterButton(dpad, "▼", "D-pad down", JoypadButton.DOWN) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        val dpadLeft = touchButton("◀", "D-pad left") { down ->
-            if (down) pressed.add(JoypadButton.LEFT) else pressed.remove(JoypadButton.LEFT)
-        }
-        dpadLeft.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        clusterButton(dpad, "◀", "D-pad left", JoypadButton.LEFT) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        val dpadRight = touchButton("▶", "D-pad right") { down ->
-            if (down) pressed.add(JoypadButton.RIGHT) else pressed.remove(JoypadButton.RIGHT)
-        }
-        dpadRight.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        clusterButton(dpad, "▶", "D-pad right", JoypadButton.RIGHT) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
-        dpad.addView(dpadUp)
-        dpad.addView(dpadDown)
-        dpad.addView(dpadLeft)
-        dpad.addView(dpadRight)
         root.addView(dpad)
+    }
 
-        // Action diamond, bottom-right. PlayStation layout: Triangle
-        // top, Cross bottom, Square left, Circle right. The 2D
-        // systems use the same diamond but labelled with the
-        // RetroPad names (X top, A bottom, Y left, B right) — the
-        // buttons feed the same RetroPad ids either way (Cross/A,
-        // Circle/B, Triangle/X, Square/Y).
+    /** The action cluster for the system being played. */
+    private fun addActionCluster(root: FrameLayout) {
+        when (gameSystem) {
+            "psx" -> addDiamond(root,
+                "△" to "Triangle button", "✕" to "Cross button",
+                "□" to "Square button", "○" to "Circle button")
+            "snes" -> addDiamond(root,
+                "X" to "X button", "A" to "A button",
+                "Y" to "Y button", "B" to "B button")
+            "nes", "gb", "gbc", "gba" -> addDiamond(root,
+                null, "A" to "A button", null, "B" to "B button")
+            "segaMD" -> addButtonRow(root, listOf(
+                Triple("A", "A button", JoypadButton.Y),
+                Triple("B", "B button", JoypadButton.B),
+                Triple("C", "C button", JoypadButton.A)))
+            "segaMS", "segaGG" -> addButtonRow(root, listOf(
+                Triple("1", "Button 1", JoypadButton.B),
+                Triple("2", "Button 2", JoypadButton.A)))
+            "atari2600" -> addFireButton(root)
+            else -> addDiamond(root,
+                "X" to "X button", "A" to "A button",
+                "Y" to "Y button", "B" to "B button")
+        }
+    }
+
+    /** The action diamond, bottom-right. Each corner is a
+     * (label, spoken name) pair, or null to leave the corner
+     * empty — the two-button pads show only the buttons the
+     * real pad has. A corner's RetroPad id is fixed by its
+     * position: X top, A bottom, Y left, B right. */
+    private fun addDiamond(
+        root: FrameLayout,
+        top: Pair<String, String>?,
+        bottom: Pair<String, String>?,
+        left: Pair<String, String>?,
+        right: Pair<String, String>?
+    ) {
         val actions = RelativeLayout(this)
         actions.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
             Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(16)
             bottomMargin = dp(16)
         }
-        val isPsx = gameSystem == "psx"
-        val triangle = touchButton(if (isPsx) "△" else "X", if (isPsx) "Triangle button" else "X button") { down ->
-            if (down) pressed.add(JoypadButton.X) else pressed.remove(JoypadButton.X)
-        }
-        triangle.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        if (top != null) clusterButton(actions, top.first, top.second, JoypadButton.X) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        val cross = touchButton(if (isPsx) "✕" else "A", if (isPsx) "Cross button" else "A button") { down ->
-            if (down) pressed.add(JoypadButton.A) else pressed.remove(JoypadButton.A)
-        }
-        cross.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        if (bottom != null) clusterButton(actions, bottom.first, bottom.second, JoypadButton.A) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        val square = touchButton(if (isPsx) "□" else "Y", if (isPsx) "Square button" else "Y button") { down ->
-            if (down) pressed.add(JoypadButton.Y) else pressed.remove(JoypadButton.Y)
-        }
-        square.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        if (left != null) clusterButton(actions, left.first, left.second, JoypadButton.Y) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        val circle = touchButton(if (isPsx) "○" else "B", if (isPsx) "Circle button" else "B button") { down ->
-            if (down) pressed.add(JoypadButton.B) else pressed.remove(JoypadButton.B)
-        }
-        circle.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply {
+        if (right != null) clusterButton(actions, right.first, right.second, JoypadButton.B) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
-        actions.addView(triangle)
-        actions.addView(cross)
-        actions.addView(square)
-        actions.addView(circle)
         root.addView(actions)
+    }
 
-        // Start / Select, bottom-centre.
-        val centerRow = LinearLayout(this)
-        centerRow.orientation = LinearLayout.HORIZONTAL
-        centerRow.layoutParams = FrameLayout.LayoutParams(
+    /** A horizontal row of action buttons, bottom-right — the
+     * Sega pads put their buttons in a row, not a diamond. Each
+     * entry is (label, spoken name, RetroPad id). */
+    private fun addButtonRow(root: FrameLayout, buttons: List<Triple<String, String, JoypadButton>>) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END).apply {
+            rightMargin = dp(16)
+            bottomMargin = dp(40)
+        }
+        buttons.forEachIndexed { i, t ->
+            val b = touchButton(t.first, t.second) { down ->
+                if (down) pressed.add(t.third) else pressed.remove(t.third)
+            }
+            b.layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                if (i > 0) leftMargin = dp(14)
+            }
+            row.addView(b)
+        }
+        root.addView(row)
+    }
+
+    /** Atari 2600: the joystick's single Fire button,
+     * bottom-right. In the Stella core the fire button is
+     * RetroPad B — the same id the remote's B sends. */
+    private fun addFireButton(root: FrameLayout) {
+        val b = touchButton("Fire", "Fire button", 18f) { down ->
+            if (down) pressed.add(JoypadButton.B) else pressed.remove(JoypadButton.B)
+        }
+        b.layoutParams = FrameLayout.LayoutParams(dp(88), dp(88),
+            Gravity.BOTTOM or Gravity.END).apply {
+            rightMargin = dp(24)
+            bottomMargin = dp(72)
+        }
+        root.addView(b)
+    }
+
+    /** The centre row, bottom-centre: Start/Select on most
+     * pads; the Sega and Atari rows carry what those consoles
+     * actually have (SMS Pause is the console's button — the
+     * core takes it from RetroPad Start; the Atari switches
+     * are RetroPad Select and Start in the Stella core). */
+    private fun addCenterRow(root: FrameLayout) {
+        val buttons: List<Triple<String, String, JoypadButton>>
+        val widthDp: Int
+        val textSp: Float
+        when (gameSystem) {
+            "segaMD", "segaGG" -> {
+                buttons = listOf(Triple("Start", "Start button", JoypadButton.START))
+                widthDp = 84; textSp = 16f
+            }
+            "segaMS" -> {
+                buttons = listOf(Triple("Pause", "Pause button", JoypadButton.START))
+                widthDp = 84; textSp = 16f
+            }
+            "atari2600" -> {
+                buttons = listOf(
+                    Triple("Game Select", "Game Select switch", JoypadButton.SELECT),
+                    Triple("Game Reset", "Game Reset switch", JoypadButton.START))
+                widthDp = 118; textSp = 14f
+            }
+            else -> {
+                buttons = listOf(
+                    Triple("Start", "Start button", JoypadButton.START),
+                    Triple("Select", "Select button", JoypadButton.SELECT))
+                widthDp = 72; textSp = 16f
+            }
+        }
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(16)
         }
-        val startBtn = touchButton("Start", "Start button", 16f) { down ->
-            if (down) pressed.add(JoypadButton.START) else pressed.remove(JoypadButton.START)
+        buttons.forEachIndexed { i, t ->
+            val b = touchButton(t.first, t.second, textSp) { down ->
+                if (down) pressed.add(t.third) else pressed.remove(t.third)
+            }
+            b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(48)).apply {
+                if (i > 0) leftMargin = dp(12)
+            }
+            row.addView(b)
         }
-        startBtn.layoutParams = LinearLayout.LayoutParams(dp(72), dp(48)).apply {
-            rightMargin = dp(12)
-        }
-        val selectBtn = touchButton("Select", "Select button", 16f) { down ->
-            if (down) pressed.add(JoypadButton.SELECT) else pressed.remove(JoypadButton.SELECT)
-        }
-        selectBtn.layoutParams = LinearLayout.LayoutParams(dp(72), dp(48))
-        centerRow.addView(startBtn)
-        centerRow.addView(selectBtn)
-        root.addView(centerRow)
-
-        // Shoulders, top corners.
-        val l1 = touchButton("L1", "L1 button", 16f) { down ->
-            if (down) pressed.add(JoypadButton.L) else pressed.remove(JoypadButton.L)
-        }
-        l1.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
-            Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(16)
-            topMargin = dp(16)
-        }
-        root.addView(l1)
-        val r1 = touchButton("R1", "R1 button", 16f) { down ->
-            if (down) pressed.add(JoypadButton.R) else pressed.remove(JoypadButton.R)
-        }
-        r1.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
-            Gravity.TOP or Gravity.END).apply {
-            rightMargin = dp(16)
-            topMargin = dp(16)
-        }
-        root.addView(r1)
+        root.addView(row)
     }
 
-    /* F3 (v1.4.7): finishPlayer() stops and shuts down TTS, which
-     * cancels any utterance speak() just queued. Delay the finish so
-     * the spoken "Could not start ..." / "The game stopped" message
-     * actually plays. Posted on mainHandler and cancelled in
+    /** Shoulder buttons, top corners — only for the systems
+     * whose pads have them. PlayStation gets both rows: L1/R1
+     * above L2/R2, feeding the same RetroPad ids the gamepad
+     * map already sends for L2/R2. */
+    private fun addShoulders(root: FrameLayout) {
+        when (gameSystem) {
+            "snes", "gba" -> {
+                addShoulder(root, "L", "L button", JoypadButton.L, Gravity.START, 16)
+                addShoulder(root, "R", "R button", JoypadButton.R, Gravity.END, 16)
+            }
+            "psx" -> {
+                addShoulder(root, "L1", "L1 button", JoypadButton.L, Gravity.START, 16)
+                addShoulder(root, "L2", "L2 button", JoypadButton.L2, Gravity.START, 76)
+                addShoulder(root, "R1", "R1 button", JoypadButton.R, Gravity.END, 16)
+                addShoulder(root, "R2", "R2 button", JoypadButton.R2, Gravity.END, 76)
+            }
+        }
+    }
+
+    private fun addShoulder(
+        root: FrameLayout,
+        text: String,
+        description: String,
+        button: JoypadButton,
+        side: Int,
+        topMarginDp: Int
+    ) {
+        val b = touchButton(text, description, 16f) { down ->
+            if (down) pressed.add(button) else pressed.remove(button)
+        }
+        b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
+            Gravity.TOP or side).apply {
+            if (side == Gravity.START) leftMargin = dp(16) else rightMargin = dp(16)
+            topMargin = dp(topMarginDp)
+        }
+        root.addView(b)
+    }
+
+    /* F3 (v1.4.7): delay the finish so the "Could not start ..." /
+     * "The game stopped" Toast gets its full time on screen before
+     * the player closes. Posted on mainHandler and cancelled in
      * finishPlayer(), so it cannot leak the Activity past its end. */
     private val finishPlayerRunnable = Runnable { finishPlayer() }
 
@@ -1400,9 +1474,6 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         try { audioTrack?.stop() } catch (e: Exception) { }
         try { audioTrack?.release() } catch (e: Exception) { }
         audioTrack = null
-        try { tts?.stop() } catch (e: Exception) { }
-        try { tts?.shutdown() } catch (e: Exception) { }
-        tts = null
         finish()
     }
 
