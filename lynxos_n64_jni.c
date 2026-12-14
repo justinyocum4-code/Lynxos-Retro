@@ -272,6 +272,18 @@ static volatile int g_surface_new;
 static EGLDisplay g_display = EGL_NO_DISPLAY;
 static EGLSurface g_surface = EGL_NO_SURFACE;
 static EGLContext g_context = EGL_NO_CONTEXT;
+/* The config create_gl_context_locked chose, kept so the v2.1.15
+ * deferred geometry step can recreate the window surface with the
+ * same config after resizing the window's buffers. */
+static EGLConfig g_config = NULL;
+/* v2.1.15 screen-fix state, for nativeGetScreenReport: the buffer
+ * size the deferred geometry step applied for this launch (0 = not
+ * applied — the buffers keep the window's own size) and the EGL
+ * surface size last read back with eglQuerySurface. */
+static int g_buffer_w;
+static int g_buffer_h;
+static int g_egl_surface_w;
+static int g_egl_surface_h;
 static pthread_mutex_t g_gl_mutex = PTHREAD_MUTEX_INITIALIZER;
 static struct retro_hw_render_callback g_hw;
 static bool g_hw_active;
@@ -1104,15 +1116,33 @@ static bool create_gl_context_locked(void) {
      * reverts to this v2.1.9 behaviour exactly; the screen fit
      * gets a later attempt through a mechanism that never touches
      * a live surface (e.g. a fixed buffer size chosen before the
-     * surface is created). */
+     * surface is created).
+     * v2.1.15: that later attempt is apply_core_buffer_geometry(),
+     * called from nativeLoadGame at the deferred context_reset —
+     * still before the core has drawn (or even initialised) a
+     * single frame. This call stays (0,0): a surface created here
+     * always starts at the window's own size. */
     ANativeWindow_setBuffersGeometry(g_window, 0, 0, visual);
+    g_buffer_w = 0;
+    g_buffer_h = 0;
     LOGI("surface size: %dx%d",
          ANativeWindow_getWidth(g_window), ANativeWindow_getHeight(g_window));
+    g_config = config;
     g_surface = eglCreateWindowSurface(g_display, config, g_window, NULL);
     log_egl("eglCreateWindowSurface");
     if (g_surface == EGL_NO_SURFACE) {
         set_error("The game screen could not be created.");
         return false;
+    }
+    /* v2.1.15: read the new surface's real size back, so the
+     * screen report can prove what size the core is drawing into. */
+    {
+        EGLint sw = 0, sh = 0;
+        if (eglQuerySurface(g_display, g_surface, EGL_WIDTH, &sw) &&
+            eglQuerySurface(g_display, g_surface, EGL_HEIGHT, &sh)) {
+            g_egl_surface_w = (int)sw;
+            g_egl_surface_h = (int)sh;
+        }
     }
     const EGLint ctx_attribs[] = { EGL_CONTEXT_CLIENT_VERSION, version, EGL_NONE };
     g_context = eglCreateContext(g_display, config, EGL_NO_CONTEXT, ctx_attribs);
@@ -1162,6 +1192,94 @@ static void destroy_gl_context_locked(void) {
         ANativeWindow_release(g_window);
         g_window = NULL;
     }
+}
+
+/* v2.1.15: size the window's buffers to the core's own frame —
+ * the screen fix the v2.1.14 measurements pointed at. The report
+ * from Justin's phone showed every app-side number correct (view
+ * 1080x810, window 1080x810, viewport 1080x810, aspect 1.33) while
+ * the core presented its 640x480 frame into the bottom-left corner
+ * of the 1080x810 framebuffer: GLideN64 draws at its own size and
+ * ignores the frontend viewport. So give it a framebuffer that IS
+ * its own size — the core fills it completely, and the Android
+ * compositor upscales the buffer into the fitted SurfaceView.
+ * That is the RetroArch approach, and its safety rests entirely
+ * on WHEN it happens:
+ *
+ * - Ordering evidence: g_av cannot be trusted inside
+ *   handle_set_hw_render. That callback fires in the middle of
+ *   retro_load_game (its own comment says so), g_av starts zeroed
+ *   for the launch, and whether the core pushes
+ *   SET_SYSTEM_AV_INFO before it asks for hardware rendering is
+ *   inside the core binary — this bridge's own authoritative
+ *   geometry source is the retro_get_system_av_info query, which
+ *   nativeLoadGame therefore now runs BEFORE this step.
+ * - This step runs at the deferred context_reset, after that
+ *   query: the first moment g_av is authoritative AND the core
+ *   has not drawn — or even initialised — anything. Both cores
+ *   gate their GL init on first_context_reset (the v1.4.9
+ *   analysis), so the surface created during load has never been
+ *   drawn into by the core; tearing it down and recreating it on
+ *   core-sized buffers is, from the core's side, still "before
+ *   the surface exists". The GL context object is kept (prewarm
+ *   only resolved symbols against it); only the surface is
+ *   recreated, exactly once, and nothing in the frame loop or the
+ *   present/swap path ever touches buffer geometry — the
+ *   v2.1.10 mid-stream change that killed Parallel stays reverted.
+ * - The mid-game recreation path in nativeRunFrame deliberately
+ *   does NOT re-apply this: it goes through
+ *   create_gl_context_locked, whose buffers are the window's own
+ *   size, exactly as before this change.
+ *
+ * A core reporting no geometry (or an absurd one) keeps today's
+ * behaviour: buffers at the window's own size. Returns false only
+ * if the surface could not be recreated, in which case the load
+ * fails cleanly instead of running the core's graphics init
+ * against a missing surface. Caller runs on the core thread. */
+static bool apply_core_buffer_geometry(void) {
+    unsigned bw = g_av.geometry.base_width;
+    unsigned bh = g_av.geometry.base_height;
+    if (bw == 0 || bh == 0 || bw > 8192 || bh > 8192) return true;
+    bool ok = true;
+    pthread_mutex_lock(&g_gl_mutex);
+    if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE &&
+        g_context != EGL_NO_CONTEXT && g_window && g_config) {
+        int curW = ANativeWindow_getWidth(g_window);
+        int curH = ANativeWindow_getHeight(g_window);
+        if (curW > 0 && curH > 0 && (curW != (int)bw || curH != (int)bh)) {
+            EGLint visual = 0;
+            eglGetConfigAttrib(g_display, g_config, EGL_NATIVE_VISUAL_ID, &visual);
+            eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(g_display, g_surface);
+            g_surface = EGL_NO_SURFACE;
+            ANativeWindow_setBuffersGeometry(g_window, (int)bw, (int)bh, visual);
+            g_buffer_w = (int)bw;
+            g_buffer_h = (int)bh;
+            g_surface = eglCreateWindowSurface(g_display, g_config, g_window, NULL);
+            log_egl("eglCreateWindowSurface (core-sized buffers)");
+            if (g_surface == EGL_NO_SURFACE) {
+                ok = false;
+            } else {
+                EGLint sw = 0, sh = 0;
+                if (eglQuerySurface(g_display, g_surface, EGL_WIDTH, &sw) &&
+                    eglQuerySurface(g_display, g_surface, EGL_HEIGHT, &sh)) {
+                    g_egl_surface_w = (int)sw;
+                    g_egl_surface_h = (int)sh;
+                }
+                if (!eglMakeCurrent(g_display, g_surface, g_surface, g_context)) {
+                    log_egl("eglMakeCurrent (core-sized buffers)");
+                    ok = false;
+                } else {
+                    if (!eglSwapInterval(g_display, 1)) log_egl("eglSwapInterval");
+                    LOGI("window buffers sized to the core frame: %ux%u "
+                         "(egl surface %dx%d)", bw, bh,
+                         g_egl_surface_w, g_egl_surface_h);
+                }
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_gl_mutex);
+    return ok;
 }
 
 static bool handle_set_hw_render(void *data) {
@@ -1506,6 +1624,10 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_context_reset_pending = false;
     g_surface_lost = 0;
     g_surface_new = 0;
+    g_buffer_w = 0;
+    g_buffer_h = 0;
+    g_egl_surface_w = 0;
+    g_egl_surface_h = 0;
     memset(&g_av, 0, sizeof g_av);
     for (int i = 0; i < g_option_count; i++) {
         free(g_options[i].key);
@@ -1701,26 +1823,16 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadGame(JNIEnv *env, job
         set_error("The game did not ask for hardware graphics.");
         return JNI_FALSE;
     }
-    /* v1.4.9: the deferred context_reset (see handle_set_hw_render).
-     * retro_load_game has returned, so first_context_reset is set
-     * and the cores' emulator init runs before the video plugin's
-     * GL init — the order RetroArch uses. */
-    if (g_context_reset_pending) {
-        g_context_reset_pending = false;
-        if (g_hw.context_reset) {
-            record_bridge_step("core graphics starting");
-            g_hw.context_reset();
-            /* v2.1.13: re-assert the full-window viewport right
-             * after the core's graphics init, before the first
-             * retro_run — the init may have set a viewport of its
-             * own (see set_full_window_viewport). */
-            set_full_window_viewport();
-            record_bridge_step("core graphics started");
-        }
-    }
-    g_game_loaded = true;
-    g_retro_set_controller_port_device(0, LR_DEVICE_JOYPAD);
-    load_ram();
+    /* v2.1.15: the av query moved BEFORE the deferred
+     * context_reset (it used to run after it). The geometry step
+     * below needs the core's reported frame size, and this query
+     * is the bridge's authoritative source for it — what the core
+     * pushed via SET_SYSTEM_AV_INFO during load is not ordered
+     * against SET_HW_RENDER (see apply_core_buffer_geometry).
+     * Querying here is the standard frontend order (RetroArch
+     * queries av info immediately after retro_load_game) and the
+     * values come from the loaded ROM and the core's config, not
+     * from GL state, so asking before the graphics init is safe. */
     {
         struct retro_system_av_info av;
         memset(&av, 0, sizeof av);
@@ -1731,6 +1843,39 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadGame(JNIEnv *env, job
              g_av.geometry.base_width, g_av.geometry.base_height,
              g_av.geometry.max_width, g_av.geometry.max_height);
     }
+    /* v1.4.9: the deferred context_reset (see handle_set_hw_render).
+     * retro_load_game has returned, so first_context_reset is set
+     * and the cores' emulator init runs before the video plugin's
+     * GL init — the order RetroArch uses. */
+    if (g_context_reset_pending) {
+        /* v2.1.15: with g_av now authoritative and the core's
+         * graphics init still gated on the reset below, size the
+         * window's buffers to the core's own frame — the last
+         * moment before the surface exists as far as the core is
+         * concerned. A failure here fails the load cleanly rather
+         * than running the graphics init against no surface. */
+        if (!apply_core_buffer_geometry()) {
+            set_error("The game screen could not be sized to the game.");
+            return JNI_FALSE;
+        }
+        g_context_reset_pending = false;
+        if (g_hw.context_reset) {
+            record_bridge_step("core graphics starting");
+            g_hw.context_reset();
+            /* v2.1.13: re-assert the full-window viewport right
+             * after the core's graphics init, before the first
+             * retro_run — the init may have set a viewport of its
+             * own (see set_full_window_viewport). With the buffers
+             * now at the core's size, this reads the window's new
+             * size, so the viewport covers the core's framebuffer
+             * exactly and the compositor does the upscale. */
+            set_full_window_viewport();
+            record_bridge_step("core graphics started");
+        }
+    }
+    g_game_loaded = true;
+    g_retro_set_controller_port_device(0, LR_DEVICE_JOYPAD);
+    load_ram();
     LOGI("game loaded: %s", g_game_path);
     return JNI_TRUE;
 }
@@ -1830,7 +1975,14 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeGetAspectRatio(JNIEnv *en
  * from g_av. Stored values only (never a live window call), so
  * the player can read this safely while it is closing. The
  * Kotlin side adds the fitted view size and the aspect and
- * persists the composed line for the library screen. */
+ * persists the composed line for the library screen.
+ * v2.1.15: the report also carries the buffer size the deferred
+ * geometry step applied (0x0 = not applied, buffers kept the
+ * window's own size) and the EGL surface size read back with
+ * eglQuerySurface, so one device run verifies the core-sized
+ * buffers end to end: the window and viewport numbers now follow
+ * the buffer size (they are read live from the window), the
+ * buffers/egl numbers prove the surface really adopted it. */
 JNIEXPORT jstring JNICALL
 Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeGetScreenReport(JNIEnv *env, jobject thiz) {
     (void)thiz;
@@ -1838,13 +1990,16 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeGetScreenReport(JNIEnv *e
      * graphics): report nothing, so a failed launch cannot
      * overwrite a good report with zeros. */
     if (g_viewport_w <= 0 || g_viewport_h <= 0) return (*env)->NewStringUTF(env, "");
-    char buf[160];
+    char buf[224];
     snprintf(buf, sizeof buf,
-             "window %dx%d, core %ux%u (max %ux%u), viewport %dx%d",
+             "window %dx%d, core %ux%u (max %ux%u), viewport %dx%d, "
+             "buffers %dx%d, egl surface %dx%d",
              g_window_w, g_window_h,
              g_av.geometry.base_width, g_av.geometry.base_height,
              g_av.geometry.max_width, g_av.geometry.max_height,
-             g_viewport_w, g_viewport_h);
+             g_viewport_w, g_viewport_h,
+             g_buffer_w, g_buffer_h,
+             g_egl_surface_w, g_egl_surface_h);
     return (*env)->NewStringUTF(env, buf);
 }
 
