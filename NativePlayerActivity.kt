@@ -1141,8 +1141,8 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         b.isClickable = true
         // The stock Button style brings its own minimum size
         // and padding; zero both so the button is exactly the
-        // size its layout params ask for (a 62dp round button
-        // must really be 62dp round).
+        // size its layout params ask for (a 52dp round button
+        // must really be 52dp round).
         b.minWidth = 0
         b.minHeight = 0
         b.setPadding(0, 0, 0, 0)
@@ -1204,7 +1204,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * into the bottom corners, round translucent action
      * buttons with coloured labels, a cross-shaped D-pad,
      * pill shoulders and centre buttons. The wiring above is
-     * unchanged. */
+     * unchanged.
+     *
+     * v2.1.7 slims them again toward a real pad: 52dp action
+     * buttons in a tighter diamond, the D-pad as one cross
+     * piece with a centre pivot, 38dp shoulders and 32dp
+     * centre pills. Still visual only — same ids, same places
+     * in the corners, same pressed flash. */
     private fun addTouchOverlay(root: FrameLayout) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
         addDpad(root)
@@ -1224,9 +1230,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         sizeDp: Int,
         labelColor: Int = PAD_GOLD,
         oval: Boolean = false,
+        cornerRadiusDp: Int = 12,
         place: RelativeLayout.LayoutParams.() -> Unit
     ) {
-        val b = touchButton(text, description, 20f, labelColor, oval) { down ->
+        val b = touchButton(text, description, 20f, labelColor, oval, cornerRadiusDp) { down ->
             if (down) pressed.add(button) else pressed.remove(button)
         }
         b.layoutParams = RelativeLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply(place)
@@ -1237,32 +1244,58 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * The tablet is held upright, so the top button is game Up —
      * unlike the remote, which is held sideways and rotates its
      * keys. The buttons feed the same RetroPad direction ids the
-     * remote's rotated map produces. */
+     * remote's rotated map produces.
+     *
+     * v2.1.7: the cross is ONE piece, like a real pad's: a
+     * centre plate under the middle, the four 56dp arm targets
+     * laid edge to edge around it (56 across three pieces =
+     * 168dp across in all), and a small pivot circle in the
+     * centre, where a real cross has its dimple. Each arm still
+     * lights solid gold on its own press. Visual only — the
+     * four direction ids are the ones they have always been. */
     private fun addDpad(root: FrameLayout) {
         val dpad = RelativeLayout(this)
-        dpad.layoutParams = FrameLayout.LayoutParams(dp(196), dp(196),
+        dpad.layoutParams = FrameLayout.LayoutParams(dp(168), dp(168),
             Gravity.BOTTOM or Gravity.START).apply {
             leftMargin = dp(12)
             bottomMargin = dp(12)
         }
-        // 66dp arms in a 196dp box meet in the middle, so the
-        // four buttons read as one cross, not four squares.
-        clusterButton(dpad, "▲", "D-pad up", JoypadButton.UP, 66) {
+        // The plate fills the centre cell the arms surround, so
+        // the five pieces share edges and read as a single plus.
+        val plate = View(this)
+        plate.background = touchButtonBackground(false, false, 8)
+        plate.layoutParams = RelativeLayout.LayoutParams(dp(56), dp(56)).apply {
+            addRule(RelativeLayout.CENTER_IN_PARENT)
+        }
+        dpad.addView(plate)
+        clusterButton(dpad, "▲", "D-pad up", JoypadButton.UP, 56, PAD_GOLD, false, 8) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        clusterButton(dpad, "▼", "D-pad down", JoypadButton.DOWN, 66) {
+        clusterButton(dpad, "▼", "D-pad down", JoypadButton.DOWN, 56, PAD_GOLD, false, 8) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        clusterButton(dpad, "◀", "D-pad left", JoypadButton.LEFT, 66) {
+        clusterButton(dpad, "◀", "D-pad left", JoypadButton.LEFT, 56, PAD_GOLD, false, 8) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        clusterButton(dpad, "▶", "D-pad right", JoypadButton.RIGHT, 66) {
+        clusterButton(dpad, "▶", "D-pad right", JoypadButton.RIGHT, 56, PAD_GOLD, false, 8) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
+        // The pivot: a small dark circle with a gold rim in the
+        // centre. Not a button — it never takes a touch.
+        val pivot = View(this)
+        val pd = GradientDrawable()
+        pd.shape = GradientDrawable.OVAL
+        pd.setColor(Color.argb(200, 10, 10, 10))
+        pd.setStroke(dp(2), PAD_GOLD)
+        pivot.background = pd
+        pivot.layoutParams = RelativeLayout.LayoutParams(dp(26), dp(26)).apply {
+            addRule(RelativeLayout.CENTER_IN_PARENT)
+        }
+        dpad.addView(pivot)
         root.addView(dpad)
     }
 
@@ -1303,25 +1336,27 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         left: Triple<String, String, Int>?,
         right: Triple<String, String, Int>?
     ) {
+        // v2.1.7: 52dp buttons in a 152dp box — a tighter
+        // diamond, closer to the spacing of a real pad.
         val actions = RelativeLayout(this)
-        actions.layoutParams = FrameLayout.LayoutParams(dp(196), dp(196),
+        actions.layoutParams = FrameLayout.LayoutParams(dp(152), dp(152),
             Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(12)
             bottomMargin = dp(12)
         }
-        if (top != null) clusterButton(actions, top.first, top.second, JoypadButton.X, 62, top.third, true) {
+        if (top != null) clusterButton(actions, top.first, top.second, JoypadButton.X, 52, top.third, true) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        if (bottom != null) clusterButton(actions, bottom.first, bottom.second, JoypadButton.A, 62, bottom.third, true) {
+        if (bottom != null) clusterButton(actions, bottom.first, bottom.second, JoypadButton.A, 52, bottom.third, true) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        if (left != null) clusterButton(actions, left.first, left.second, JoypadButton.Y, 62, left.third, true) {
+        if (left != null) clusterButton(actions, left.first, left.second, JoypadButton.Y, 52, left.third, true) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        if (right != null) clusterButton(actions, right.first, right.second, JoypadButton.B, 62, right.third, true) {
+        if (right != null) clusterButton(actions, right.first, right.second, JoypadButton.B, 52, right.third, true) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
@@ -1348,8 +1383,8 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             val b = touchButton(t.text, t.description, 20f, t.color, true) { down ->
                 if (down) pressed.add(t.button) else pressed.remove(t.button)
             }
-            b.layoutParams = LinearLayout.LayoutParams(dp(62), dp(62)).apply {
-                if (i > 0) leftMargin = dp(10)
+            b.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+                if (i > 0) leftMargin = dp(8)
             }
             row.addView(b)
         }
@@ -1363,7 +1398,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         val b = touchButton("Fire", "Fire button", 20f, PAD_RED, true) { down ->
             if (down) pressed.add(JoypadButton.B) else pressed.remove(JoypadButton.B)
         }
-        b.layoutParams = FrameLayout.LayoutParams(dp(62), dp(62),
+        b.layoutParams = FrameLayout.LayoutParams(dp(52), dp(52),
             Gravity.BOTTOM or Gravity.END).apply {
             rightMargin = dp(16)
             bottomMargin = dp(48)
@@ -1411,10 +1446,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             bottomMargin = dp(12)
         }
         buttons.forEachIndexed { i, t ->
-            val b = touchButton(t.first, t.second, textSp, PAD_GOLD, false, 18) { down ->
+            val b = touchButton(t.first, t.second, textSp, PAD_GOLD, false, 16) { down ->
                 if (down) pressed.add(t.third) else pressed.remove(t.third)
             }
-            b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(36)).apply {
+            b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(32)).apply {
                 if (i > 0) leftMargin = dp(12)
             }
             row.addView(b)
@@ -1434,9 +1469,9 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             }
             "psx" -> {
                 addShoulder(root, "L1", "L1 button", JoypadButton.L, Gravity.START, 12)
-                addShoulder(root, "L2", "L2 button", JoypadButton.L2, Gravity.START, 66)
+                addShoulder(root, "L2", "L2 button", JoypadButton.L2, Gravity.START, 62)
                 addShoulder(root, "R1", "R1 button", JoypadButton.R, Gravity.END, 12)
-                addShoulder(root, "R2", "R2 button", JoypadButton.R2, Gravity.END, 66)
+                addShoulder(root, "R2", "R2 button", JoypadButton.R2, Gravity.END, 62)
             }
         }
     }
@@ -1449,10 +1484,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         side: Int,
         topMarginDp: Int
     ) {
-        val b = touchButton(text, description, 16f, PAD_GOLD, false, 21) { down ->
+        val b = touchButton(text, description, 16f, PAD_GOLD, false, 19) { down ->
             if (down) pressed.add(button) else pressed.remove(button)
         }
-        b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(42),
+        b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(38),
             Gravity.TOP or side).apply {
             if (side == Gravity.START) leftMargin = dp(12) else rightMargin = dp(12)
             topMargin = dp(topMarginDp)
