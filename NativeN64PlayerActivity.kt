@@ -36,8 +36,8 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Native Nintendo 64 player (milestone M1 of the native-player project).
  *
- * Runs a prebuilt N64 libretro core (v1.5.0: Mupen64Plus-Next
- * GLES3 first, Parallel N64 as fallback) as real ARM code through a
+ * Runs a prebuilt N64 libretro core (v2.1.9: Parallel N64 first,
+ * Mupen64Plus-Next GLES3 as fallback) as real ARM code through a
  * custom JNI bridge (lynxos_n64_jni.c) with EGL: the core renders
  * straight into this Activity's SurfaceView. libretro-kmp cannot run
  * N64 cores — it has no hardware-render support — so this player does
@@ -66,7 +66,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val EXTRA_GAME_PATH = "gamePath"
         const val EXTRA_GAME_TITLE = "gameTitle"
-        const val EXTRA_CORE = "core" // "mupen" (first choice, v1.5.0) or "parallel" (fallback); any other value coerces to Mupen
+        const val EXTRA_CORE = "core" // "parallel" (first choice, v2.1.9) or "mupen" (fallback); any other value coerces to Parallel
         private const val TAG = "LynxosN64"
         private const val CORE_MUPEN_ASSET = "native/mupen64plus_next_gles3_libretro_android.so"
         private const val CORE_MUPEN_NAME = "mupen64plus_next_gles3_libretro_android.so"
@@ -460,27 +460,30 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE) ?: "game"
         val gamePath = intent.getStringExtra(EXTRA_GAME_PATH)
-        // v1.5.0: Mupen first, Parallel fallback. MainActivity sends
-        // "mupen" (first choice) or "parallel"; anything else
-        // coerces to Mupen.
+        // v2.1.9: Parallel first, Mupen fallback (Justin's order —
+        // the Mupen GLES3 core crashed on his phone at "core
+        // graphics started" again and again; Parallel ran better).
+        // MainActivity sends "parallel" (first choice) or "mupen";
+        // anything else coerces to Parallel.
         val requestedCore = when (intent.getStringExtra(EXTRA_CORE)) {
-            "parallel" -> "parallel"
-            else -> "mupen"
+            "mupen" -> "mupen"
+            else -> "parallel"
         }
-        // Next-launch fallback (v1.5.0): if the previous launch of
-        // this game on Mupen died silently (native crash — the
-        // process died, so no outcome was ever reported), start
-        // with Parallel this time. The MainActivity launch marker
-        // cannot be used here: it is overwritten with THIS launch
-        // before the player starts, and the page clears the
-        // Last-game line before launching — so the player keeps its
-        // own attempt record (see recordCoreAttempt /
-        // previousLaunchDiedSilently). A clean exit or a reported
-        // outcome clears it; only a silent death leaves it behind.
+        // Next-launch fallback (v1.5.0, order flipped in v2.1.9):
+        // if the previous launch of this game on Parallel died
+        // silently (native crash — the process died, so no outcome
+        // was ever reported), start with Mupen this time. The
+        // MainActivity launch marker cannot be used here: it is
+        // overwritten with THIS launch before the player starts,
+        // and the page clears the Last-game line before launching —
+        // so the player keeps its own attempt record (see
+        // recordCoreAttempt / previousLaunchDiedSilently). A clean
+        // exit or a reported outcome clears it; only a silent death
+        // leaves it behind.
         var coreChoice = requestedCore
-        if (requestedCore == "mupen" && previousLaunchDiedSilently("mupen", gameTitle)) {
-            Log.i(TAG, "previous Mupen launch of $gameTitle died silently; starting with Parallel")
-            coreChoice = "parallel"
+        if (requestedCore == "parallel" && previousLaunchDiedSilently("parallel", gameTitle)) {
+            Log.i(TAG, "previous Parallel launch of $gameTitle died silently; starting with Mupen")
+            coreChoice = "mupen"
         }
         if (gamePath.isNullOrEmpty()) {
             Toast.makeText(this, "No game file to play.", Toast.LENGTH_LONG).show()
@@ -551,7 +554,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 if (!surfaceReady.await(5, TimeUnit.SECONDS)) {
                     throw IllegalStateException("The game screen was not ready.")
                 }
-                // v1.5.0: Mupen first, Parallel fallback IN-PROCESS.
+                // v2.1.9: Parallel first, Mupen fallback IN-PROCESS.
                 // A core that fails cleanly (copy / load / options /
                 // game load) is torn down (nativeClose + nativeInit —
                 // nativeClose drops the JNI activity ref, so the
@@ -559,7 +562,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // same launch. A native crash kills the process, so
                 // it cannot fall back here — the next launch reads
                 // the attempt record instead (see onCreate).
-                val attempts = if (coreChoice == "mupen") listOf("mupen", "parallel") else listOf("parallel")
+                val attempts = if (coreChoice == "parallel") listOf("parallel", "mupen") else listOf("mupen")
                 var loadedCore: String? = null
                 var lastReason = ""
                 for (core in attempts) {
@@ -585,7 +588,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 }
                 val effectiveCore = loadedCore ?: throw IllegalStateException(
                     if (attempts.size > 1) {
-                        "Mupen and Parallel could not start the game." + if (lastReason.isNotEmpty()) " $lastReason" else ""
+                        "Parallel and Mupen could not start the game." + if (lastReason.isNotEmpty()) " $lastReason" else ""
                     } else {
                         lastErrorOr("The game could not be loaded.")
                     }
@@ -605,8 +608,8 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 val sampleRate = nativeGetSampleRate().let { if (it > 0) it.toInt() else 44100 }
                 runOnUiThread { startAudio(sampleRate) }
                 // Name the core aloud only when a fallback picked it
-                // (in-process or next-launch): a plain Mupen launch
-                // speaks exactly as before.
+                // (in-process or next-launch): a plain Parallel
+                // launch speaks exactly as before.
                 val fellBack = effectiveCore != requestedCore
                 speak("Now playing $gameTitle, Nintendo 64" + (if (fellBack) ", " + coreDisplay(effectiveCore) + " core" else "") + ". " + controlSummary())
                 running.set(true)
