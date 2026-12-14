@@ -156,6 +156,7 @@
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <EGL/egl.h>
 #include <jni.h>
@@ -336,6 +337,45 @@ static char g_last_bridge_step[128] = "";
 static void set_error(const char *msg) {
     snprintf(g_last_error, sizeof g_last_error, "%s", msg ? msg : "Unknown error.");
     LOGE("%s", g_last_error);
+}
+
+/* v2.0.5: plain words for an open failure, from errno. Until now
+ * the load probe collapsed every failure — permission refused
+ * (EACCES: a raw shared-storage path this app may not open under
+ * scoped storage), file not there (ENOENT), a dead link (ELOOP) —
+ * into the one string "The game file could not be read.", which
+ * reads like an indictment of the game. The games are proven good;
+ * what fails is OUR presentation of the file, and the report the
+ * user hears and copies must say which way it failed. The numeric
+ * errno rides along in parentheses for diagnosis. */
+static const char *open_errno_words(int e) {
+    switch (e) {
+        case EACCES:
+        case EPERM:
+            return "the app was not allowed to open the file where it tried";
+        case ENOENT:
+        case ENOTDIR:
+            return "the file was not at the place the app expected";
+        case ELOOP:
+            return "the link to the file could not be followed";
+        case EIO:
+            return "the device reported an error while reading the file";
+        case ENOMEM:
+            return "the device ran out of memory";
+        case EMFILE:
+        case ENFILE:
+            return "the app ran out of room to open files";
+        default:
+            return "the system would not open it";
+    }
+}
+
+static void set_open_error(const char *path, int open_errno) {
+    char errbuf[320];
+    LOGE("game open failed: %s (errno %d: %s)", path, open_errno, strerror(open_errno));
+    snprintf(errbuf, sizeof errbuf, "The game file could not be read: %s (system error %d).",
+             open_errno_words(open_errno), open_errno);
+    set_error(errbuf);
 }
 
 /* Core entry points (dlsym'd in nativeLoadCore). */
@@ -1829,21 +1869,41 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
     g_game_data = NULL;
     g_game_size = 0;
     if (g_need_fullpath) {
+        errno = 0;
         FILE *img = fopen(g_game_path, "rb");
+        int open_errno = errno;
         off_t img_size = -1;
+        int size_errno = 0;
         if (img) {
+            errno = 0;
             if (fseeko(img, 0, SEEK_END) == 0) img_size = ftello(img);
+            else size_errno = errno;
             fclose(img);
         }
         if (img_size <= 0) {
-            set_error(img_size == 0 ? "The game file is empty." : "The game file could not be read.");
+            /* v2.0.5: fopen failure and size-probe failure are
+             * different failures with different causes — say which,
+             * in plain words, with the errno kept for diagnosis. */
+            if (img_size == 0) {
+                set_error("The game file is empty.");
+            } else if (!img) {
+                set_open_error(g_game_path, open_errno);
+            } else {
+                char errbuf[320];
+                snprintf(errbuf, sizeof errbuf,
+                         "The game file could not be read: its size could not be checked (system error %d).",
+                         size_errno);
+                set_error(errbuf);
+            }
             if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
             if (title) (*env)->ReleaseStringUTFChars(env, jtitle, title);
             return JNI_FALSE;
         }
         LOGI("fullpath load: %s (%lld bytes, streamed by the core)", g_game_path, (long long)img_size);
     } else {
+        errno = 0;
         FILE *rom = fopen(g_game_path, "rb");
+        int open_errno = errno;
         off_t rom_size = -1;
         if (rom) {
             if (fseeko(rom, 0, SEEK_END) == 0) rom_size = ftello(rom);
@@ -1860,7 +1920,13 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
         if (!g_game_data || rom_size <= 0) {
             free(g_game_data);
             g_game_data = NULL;
-            set_error(rom_size == 0 ? "The game file is empty." : "The game file could not be read.");
+            if (rom_size == 0) {
+                set_error("The game file is empty.");
+            } else if (!rom) {
+                set_open_error(g_game_path, open_errno);
+            } else {
+                set_error("The game file could not be read.");
+            }
             if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
             if (title) (*env)->ReleaseStringUTFChars(env, jtitle, title);
             return JNI_FALSE;
