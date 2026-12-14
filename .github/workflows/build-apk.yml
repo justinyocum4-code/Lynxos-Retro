@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.4'
+        default: '2.1.5'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '66'
+        default: '67'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'A new look for the library, Nintendo 64 is back, cover art matches the catalog''s full list, and PlayStation folder games start straight away after their first preparation.'
+        default: 'Folder games now play right from your ROMs folder, with no copying first: PlayStation games start straight away, like the other systems.'
 
 jobs:
   build:
@@ -372,7 +372,9 @@ jobs:
           import android.os.storage.StorageManager;
           import android.os.storage.StorageVolume;
           import android.provider.DocumentsContract;
+          import android.system.ErrnoException;
           import android.system.Os;
+          import android.system.OsConstants;
           import android.util.Base64;
           import android.widget.Toast;
           import android.view.KeyEvent;
@@ -423,6 +425,15 @@ jobs:
                  extension). Closed when the session ends or the
                  next direct launch replaces it. */
               private ParcelFileDescriptor directGameFd = null;
+              /* Link farm route (v2.1.5): the descriptors a farm
+                 play holds open — the main document and every
+                 support document — so the player can stream the
+                 game from its own folder for the whole session.
+                 Closed with directGameFd when the session ends. */
+              private List<ParcelFileDescriptor> directGameFds = new ArrayList<>();
+              /* The farm directory of the current farm play, so
+                 its links are deleted when the session ends. */
+              private File directGameFarmDir = null;
               /* Why the folder-game copy route failed, in plain
                  words for the final report (set by
                  makeFolderGameCopy, read by doPlayFolderGame when
@@ -1367,7 +1378,53 @@ jobs:
                       long size;
                       try { size = Long.parseLong(parts[1]); } catch (Exception e) { return null; }
                       if (size <= 0 || !f.exists() || f.length() != size) return null;
+                      /* v2.1.5: when the copy recorded its support
+                         files (support.txt, written by
+                         makeFolderGameCopy since v2.1.5), each one
+                         must still be here at exactly its recorded
+                         size — a companion that went short or
+                         missing invalidates the copy just like a
+                         bad main file does. Caches from older
+                         versions carry no support.txt and keep
+                         the main-file-only check above. */
+                      if (!supportFilesIntact(dir)) return null;
                       return f;
+                  }
+
+                  /* v2.1.5: verify a cache's recorded support
+                     files against support.txt (one line per file:
+                     the copied name, a tab, the size the folder
+                     scan recorded). True when there is no record
+                     (an older cache) or every listed file matches.
+                     A recorded size of 0 means the scan had no
+                     size for that file — existence is all that
+                     can be checked for it. A malformed record is
+                     treated as damage: not validated. */
+                  private boolean supportFilesIntact(File dir) {
+                      File rec = new File(dir, "support.txt");
+                      if (!rec.exists()) return true;
+                      BufferedReader r = null;
+                      try {
+                          r = new BufferedReader(new FileReader(rec));
+                          String line;
+                          while ((line = r.readLine()) != null) {
+                              if (line.isEmpty()) continue;
+                              int tab = line.indexOf('\t');
+                              if (tab <= 0) return false;
+                              String nm = line.substring(0, tab);
+                              long sz;
+                              try { sz = Long.parseLong(line.substring(tab + 1).trim()); }
+                              catch (Exception e) { return false; }
+                              File sf = new File(dir, nm);
+                              if (!sf.exists()) return false;
+                              if (sz > 0 && sf.length() != sz) return false;
+                          }
+                          return true;
+                      } catch (Exception e) {
+                          return false;
+                      } finally {
+                          if (r != null) { try { r.close(); } catch (Exception ignored) {} }
+                      }
                   }
 
                   /* Extract-once cache: returns the play file name
@@ -1632,6 +1689,12 @@ jobs:
                                       if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
                                       JSONObject s = new JSONObject();
                                       s.put("name", sib[1]);
+                                      /* v2.1.5: the disc file's size
+                                         rides along too, so a later
+                                         copy of it can be checked
+                                         against the scan like the
+                                         main file always was. */
+                                      s.put("size", Long.parseLong(sib[3]));
                                       s.put("docUri", DocumentsContract
                                           .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
                                       support.put(s);
@@ -1813,7 +1876,29 @@ jobs:
                           try {
                               byte[] buf = new byte[1024 * 1024];
                               int n;
-                              while ((n = in.read(buf)) > 0) {
+                              int zeroReads = 0;
+                              while (true) {
+                                  n = in.read(buf);
+                                  if (n < 0) break;
+                                  if (n == 0) {
+                                      /* v2.1.5: a 0-byte read is
+                                         not the end of the file —
+                                         some provider streams
+                                         return it while more data
+                                         is still coming, and the
+                                         old loop stopped there,
+                                         handing back a short count
+                                         that looked like success.
+                                         Retry briefly; a stream
+                                         that keeps returning 0 is
+                                         broken, so fail the copy
+                                         (-1) instead. */
+                                      zeroReads++;
+                                      if (zeroReads > 5) return -1;
+                                      try { Thread.sleep(50); } catch (Exception ignored) {}
+                                      continue;
+                                  }
+                                  zeroReads = 0;
                                   fos.write(buf, 0, n);
                                   written += n;
                               }
@@ -1831,7 +1916,11 @@ jobs:
                      normal case, the player opens the actual file
                      in Justin's folder; then a finished copy from
                      an earlier play, checked against the folder
-                     scan's recorded size; (C) a one-time copy into
+                     scan's recorded size; then (v2.1.5) the link
+                     farm — held descriptors behind symlinks
+                     carrying the files' real names, playing the
+                     game from its own folder with no copy at all,
+                     gated on a seek probe; (C) a one-time copy into
                      the extract-once cache through the
                      ContentResolver (the channel the folder grant
                      actually covers); (B) an open file descriptor
@@ -1931,6 +2020,24 @@ jobs:
                               directPlayResult(true, "saved copy");
                               return;
                           }
+                          /* Link farm (v2.1.5): play the game from
+                             its own folder — held descriptors
+                             behind symlinks that carry the files'
+                             REAL names, so the core finds every
+                             companion file beside the main one and
+                             nothing is copied at all. Tried before
+                             the copy: a folder whose provider hands
+                             over real, seekable files (the built-in
+                             storage provider) never pays the copy's
+                             minutes. A pipe-backed provider fails
+                             the farm's seek probe and falls through
+                             to the copy below. See tryLinkFarm. */
+                          File farmed = tryLinkFarm(title, system, docUri, name, supportJson);
+                          if (farmed != null) {
+                              launchDirectGame(title, system, farmed);
+                              directPlayResult(true, "link");
+                              return;
+                          }
                           /* Route C: the copy (see
                              makeFolderGameCopy for why it runs
                              before the held-fd link route). */
@@ -1998,6 +2105,253 @@ jobs:
                           }
                       } catch (Exception e) {
                           directPlayResult(false, "The game could not be started from your ROMs folder.");
+                      }
+                  }
+
+                  /* ---------- Link farm (v2.1.5) ----------
+                     Play a folder game from its own files: open a
+                     descriptor for the main document and every
+                     support document through the folder grant,
+                     hold them all for the whole session, and lay
+                     down one symlink per file in a fresh farm
+                     directory — each link named with the file's
+                     REAL display name and pointing at its
+                     descriptor through /proc/self/fd. The player
+                     runs in this same process, so it opens the
+                     main link like any file, and the core finds
+                     every companion file beside it under exactly
+                     the name it asks for. For a .cue, the sheet's
+                     own FILE spellings get links to the same
+                     descriptors too, so nothing is copied and
+                     nothing is rewritten — the game runs from
+                     Justin's folder, the way other emulators run
+                     it. Returns the main link on success; on any
+                     failure, closes every descriptor it opened,
+                     deletes the farm, and returns null, leaving
+                     the copy route to serve the play. */
+
+                  /* Close a list of descriptors, best effort. */
+                  private void closeFdsQuietly(List<ParcelFileDescriptor> fds) {
+                      for (ParcelFileDescriptor p : fds) {
+                          if (p != null) { try { p.close(); } catch (Exception ignored) {} }
+                      }
+                  }
+
+                  /* Release everything a farm play holds: every
+                     descriptor and the farm's links. Called when
+                     the session ends (onResume, beside
+                     closeDirectGameFd) and at the start of every
+                     farm attempt. */
+                  private void closeLinkFarm() {
+                      if (directGameFds != null && !directGameFds.isEmpty()) {
+                          closeFdsQuietly(directGameFds);
+                          directGameFds.clear();
+                      }
+                      if (directGameFarmDir != null) {
+                          deleteRecursive(directGameFarmDir);
+                          directGameFarmDir = null;
+                      }
+                  }
+
+                  /* The seek probe: a descriptor the core can
+                     stream a game from must be seekable and
+                     non-empty. A pipe-backed provider's
+                     descriptor fails here — that failure is the
+                     measured fact that sends the play to the
+                     copy route, replacing the old blanket fear
+                     of pipes with a per-device test. */
+                  private boolean fdSeekable(ParcelFileDescriptor pfd) {
+                      try {
+                          long end = Os.lseek(pfd.getFileDescriptor(), 0, OsConstants.SEEK_END);
+                          if (end <= 0) return false;
+                          Os.lseek(pfd.getFileDescriptor(), 0, OsConstants.SEEK_SET);
+                          return true;
+                      } catch (ErrnoException e) {
+                          return false;
+                      }
+                  }
+
+                  private File tryLinkFarm(String title, String system, Uri docUri, String mainName,
+                                           String supportJson) {
+                      File farmDir = new File(new File(getFilesDir(), "direct-links"),
+                                              cacheKey(title, system));
+                      List<ParcelFileDescriptor> fds = new ArrayList<>();
+                      boolean committed = false;
+                      try {
+                          /* Fresh links every attempt: a link
+                             left behind by a dead session can
+                             point at a descriptor number that has
+                             since been reused by an unrelated
+                             file, so no link is ever trusted
+                             across sessions — the directory is
+                             deleted and recreated here, and the
+                             links are deleted again when the
+                             session ends. */
+                          closeLinkFarm();
+                          deleteRecursive(farmDir);
+                          if (!farmDir.mkdirs() && !farmDir.isDirectory()) return null;
+
+                          /* The support list, parsed once: each
+                             entry's document URI beside its real
+                             display name. */
+                          JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
+                          List<Uri> supUris = new ArrayList<>();
+                          List<String> supNames = new ArrayList<>();
+                          for (int i = 0; i < support.length(); i++) {
+                              JSONObject s = support.getJSONObject(i);
+                              supUris.add(Uri.parse(s.optString("docUri", "")));
+                              supNames.add(s.optString("name", ""));
+                          }
+
+                          /* The link names this farm must carry,
+                             mapped to the descriptor that will
+                             serve them: 0 is the main document,
+                             i+1 is support i. Real display names
+                             first. A name that is empty or carries
+                             a path separator cannot be a link in a
+                             flat farm directory, and two different
+                             files claiming one name cannot both be
+                             served — either declines the farm. */
+                          java.util.HashMap<String, Integer> links = new java.util.HashMap<>();
+                          if (mainName == null || mainName.isEmpty() || mainName.contains("/")) {
+                              deleteRecursive(farmDir);
+                              return null;
+                          }
+                          links.put(mainName, 0);
+                          for (int i = 0; i < supNames.size(); i++) {
+                              String sn = supNames.get(i);
+                              if (sn == null || sn.isEmpty() || sn.contains("/")) {
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                              Integer prev = links.get(sn);
+                              if (prev != null && prev.intValue() != i + 1) {
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                              links.put(sn, i + 1);
+                          }
+
+                          /* A .cue's FILE spellings: the sheet is
+                             the authority on the names the core
+                             will ask for, and it may spell a disc
+                             file differently from the name the
+                             folder lists it under. Each spelling
+                             is matched to its file the way the
+                             scan matched it (safeFileName,
+                             lowercased, both sides); a spelling
+                             that differs from the display name
+                             gets its own link to the same
+                             descriptor. A spelling that names no
+                             claimed file, or that would steal a
+                             different file's link name, declines
+                             the farm — the copy route, which
+                             rewrites the sheet, serves those. */
+                          if ("cue".equals(extOfName(mainName))) {
+                              String cueText = readDocText(docUri, 256 * 1024);
+                              if (cueText.isEmpty()) {
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                              Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+\"([^\"]+)\"");
+                              boolean sawFile = false;
+                              for (String line : cueText.split("\\r\\n|\\n|\\r")) {
+                                  Matcher m = fileLine.matcher(line);
+                                  if (!m.find()) continue;
+                                  sawFile = true;
+                                  String spelling = m.group(1);
+                                  if (spelling == null || spelling.isEmpty() || spelling.contains("/")) {
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  String want = safeFileName(spelling).toLowerCase(Locale.US);
+                                  int match = -1;
+                                  for (int i = 0; i < supNames.size(); i++) {
+                                      if (safeFileName(supNames.get(i)).toLowerCase(Locale.US).equals(want)) {
+                                          match = i;
+                                          break;
+                                      }
+                                  }
+                                  if (match < 0) {
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  Integer prev = links.get(spelling);
+                                  if (prev != null && prev.intValue() != match + 1) {
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  links.put(spelling, match + 1);
+                              }
+                              if (!sawFile) {
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                          }
+
+                          /* Open every descriptor and prove each
+                             one seekable before laying any link. */
+                          ParcelFileDescriptor main = getContentResolver().openFileDescriptor(docUri, "r");
+                          if (main == null) {
+                              deleteRecursive(farmDir);
+                              return null;
+                          }
+                          fds.add(main);
+                          for (int i = 0; i < supUris.size(); i++) {
+                              ParcelFileDescriptor p = getContentResolver().openFileDescriptor(supUris.get(i), "r");
+                              if (p == null) {
+                                  closeFdsQuietly(fds);
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                              fds.add(p);
+                          }
+                          for (ParcelFileDescriptor p : fds) {
+                              if (!fdSeekable(p)) {
+                                  closeFdsQuietly(fds);
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                          }
+
+                          /* Lay the links, then prove the main
+                             one OPENS before committing — the
+                             same discipline as every other route:
+                             a link that cannot be opened would
+                             strand the play exactly like a bad
+                             path did. */
+                          for (java.util.Map.Entry<String, Integer> e : links.entrySet()) {
+                              ParcelFileDescriptor p = fds.get(e.getValue().intValue());
+                              Os.symlink("/proc/self/fd/" + p.getFd(),
+                                         new File(farmDir, e.getKey()).getAbsolutePath());
+                          }
+                          File mainLink = new File(farmDir, mainName);
+                          if (openFailureWords(mainLink) != null) {
+                              closeFdsQuietly(fds);
+                              deleteRecursive(farmDir);
+                              return null;
+                          }
+
+                          /* Commit: the session holds these
+                             descriptors until it ends (the core
+                             streams from them the whole time);
+                             closeLinkFarm releases them. */
+                          directGameFds.addAll(fds);
+                          directGameFarmDir = farmDir;
+                          committed = true;
+                          return mainLink;
+                      } catch (Exception e) {
+                          /* Nothing committed, nothing held,
+                             nothing left behind: the copy route
+                             serves the play. (After commit there
+                             is no throwing step left, so reaching
+                             this catch means the locals are still
+                             ours to close.) */
+                          if (!committed) {
+                              closeFdsQuietly(fds);
+                              deleteRecursive(farmDir);
+                          }
+                          return null;
                       }
                   }
 
@@ -2089,7 +2443,12 @@ jobs:
                      path uses. The copy costs minutes once per
                      game and is then reused on every later play; a
                      folder game whose real path OPENS (route A)
-                     still plays in place and never reaches here. */
+                     still plays in place and never reaches here.
+                     v2.1.5: the link farm now tries before this
+                     route, but it commits only for seekable
+                     (real-file) descriptors — the pipe-backed
+                     providers this route exists for decline the
+                     farm and still land here. */
                   private File makeFolderGameCopy(String title, String system, Uri docUri, String name,
                                                   String supportJson, long expectedSize,
                                                   String lastOpenWords) {
@@ -2138,14 +2497,51 @@ jobs:
                           }
                           try {
                               JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
+                              StringBuilder supportRecord = new StringBuilder();
                               for (int i = 0; i < support.length(); i++) {
                                   JSONObject s = support.getJSONObject(i);
-                                  File sf = new File(tmpDir, baseNameOf(s.optString("name", "")));
-                                  if (copyDocToFile(Uri.parse(s.optString("docUri", "")), sf) <= 0) {
+                                  String copiedName = baseNameOf(s.optString("name", ""));
+                                  File sf = new File(tmpDir, copiedName);
+                                  long got = copyDocToFile(Uri.parse(s.optString("docUri", "")), sf);
+                                  if (got <= 0) {
                                       deleteRecursive(tmpDir);
                                       folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
                                       return null;
                                   }
+                                  /* v2.1.5: the scan records each
+                                     support file's size now, so a
+                                     copy that disagrees with it is
+                                     damaged and gets the main
+                                     file's verdict — discarded with
+                                     the same words — instead of
+                                     bytes the core would choke on
+                                     at some later play. (A size of
+                                     0 means the scan had none; the
+                                     copy stands, as before.) */
+                                  long wantSize = s.optLong("size", 0);
+                                  if (wantSize > 0 && got != wantSize) {
+                                      deleteRecursive(tmpDir);
+                                      folderCopyFailure = "The copy our app made of the game came out the wrong size, so it was removed. Try playing it again and a fresh copy will be made.";
+                                      return null;
+                                  }
+                                  supportRecord.append(copiedName).append("\t").append(wantSize).append("\n");
+                              }
+                              /* v2.1.5: persist the support record
+                                 beside main.txt, so later plays can
+                                 verify the copied companions too
+                                 (see supportFilesIntact) — until
+                                 now only the main file was ever
+                                 checked, and a short disc copy
+                                 would have been trusted forever. A
+                                 record that cannot be written is
+                                 not fatal: the cache then behaves
+                                 like an older one, main file only. */
+                              if (support.length() > 0) {
+                                  try {
+                                      FileOutputStream sout = new FileOutputStream(new File(tmpDir, "support.txt"));
+                                      try { sout.write(supportRecord.toString().getBytes("UTF-8")); }
+                                      finally { sout.close(); }
+                                  } catch (Exception ignored) {}
                               }
                           } catch (Exception e) {
                               deleteRecursive(tmpDir);
@@ -2663,8 +3059,11 @@ jobs:
                       gamePlaying = false;
                       /* The play session is over: release the
                          play-in-place descriptor (v2.0.1, restored
-                         in v2.1.2). */
+                         in v2.1.2) and, since v2.1.5, everything a
+                         link-farm play was holding — its
+                         descriptors and its links. */
                       closeDirectGameFd();
+                      closeLinkFarm();
                       if (webView != null) {
                           webView.post(new Runnable() {
                               @Override public void run() {
