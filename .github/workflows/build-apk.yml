@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.14'
+        default: '2.1.15'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '76'
+        default: '77'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Every game engine is locked to its November build, so Sega sound is back and nothing can drift again.'
+        default: 'Nintendo 64 fills the screen, and the sound report now records what the Sega engine asks for.'
 
 jobs:
   build:
