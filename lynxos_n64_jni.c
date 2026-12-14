@@ -959,6 +959,52 @@ static bool prewarm_gl(void) {
     return true;
 }
 
+/* v2.1.13: the full-window viewport. Until now the bridge never set
+ * a GL viewport at all: the core renders into the window surface's
+ * default framebuffer (get_current_framebuffer returns 0), and
+ * Parallel's GLideN64 adopts the viewport it finds when it
+ * initialises, scaling its 320x240 frame to it — the standard
+ * libretro frontend contract (RetroArch sets the viewport to the
+ * full drawable for hardware-render cores). With no viewport ever
+ * set, the core kept whatever default it found, and on Justin's
+ * portrait phone the picture stayed at native size in the corner
+ * (v2.1.9–v2.1.12) even though the app-side fit code and, since
+ * v2.1.12, the pinned November core are exactly the combination
+ * that filled his TV screen in the v1.x era.
+ *
+ * Placement is the whole safety story, learned from v2.1.10 (which
+ * re-sized a live surface's buffers in the present path and killed
+ * Parallel at its first frames): the viewport is pure GL state on
+ * the core thread — it is set (a) at the end of
+ * create_gl_context_locked, the moment the context is first current,
+ * before any context_reset, and (b) re-asserted immediately after
+ * each context_reset call, in case the core's own init reset it.
+ * Both moments are before the first retro_run of that context, the
+ * recreation path in nativeRunFrame reaches (a) again through
+ * create_gl_context_locked, and nothing here — or anywhere — touches
+ * the viewport or the buffer geometry in the present/swap path.
+ * The only ANativeWindow_setBuffersGeometry call in this file
+ * remains the one in create_gl_context_locked, before the EGL
+ * surface exists. The symbol is resolved through eglGetProcAddress,
+ * the same mechanism as every other GL entry point here (the
+ * prewarm list already guarantees it exists once a context is up). */
+typedef void (*lynxos_gl_viewport_t)(int, int, int, int);
+
+static void set_full_window_viewport(void) {
+    if (!g_window) return;
+    int w = ANativeWindow_getWidth(g_window);
+    int h = ANativeWindow_getHeight(g_window);
+    if (w <= 0 || h <= 0) return;
+    lynxos_gl_viewport_t gl_viewport =
+        (lynxos_gl_viewport_t)eglGetProcAddress("glViewport");
+    if (!gl_viewport) {
+        LOGW("glViewport unavailable; viewport left unset");
+        return;
+    }
+    gl_viewport(0, 0, w, h);
+    LOGI("viewport set to the full window: %dx%d", w, h);
+}
+
 /* Create the EGL context + window surface for the already-set window.
  * Caller must hold g_gl_mutex and run on the core thread. */
 static bool create_gl_context_locked(void) {
@@ -1061,6 +1107,12 @@ static bool create_gl_context_locked(void) {
         return false;
     }
     if (!eglSwapInterval(g_display, 1)) log_egl("eglSwapInterval");
+    /* v2.1.13: the context is current on the core thread — set the
+     * full-window viewport now, before any context_reset reads it.
+     * This function is also the context-recreation path, so a
+     * recreated context gets the viewport for its (possibly new)
+     * window size in exactly the same place. */
+    set_full_window_viewport();
     LOGI("GL context ready (GLES %d)", version);
     record_bridge_step("graphics context ready");
     return true;
@@ -1638,6 +1690,11 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadGame(JNIEnv *env, job
         if (g_hw.context_reset) {
             record_bridge_step("core graphics starting");
             g_hw.context_reset();
+            /* v2.1.13: re-assert the full-window viewport right
+             * after the core's graphics init, before the first
+             * retro_run — the init may have set a viewport of its
+             * own (see set_full_window_viewport). */
+            set_full_window_viewport();
             record_bridge_step("core graphics started");
         }
     }
@@ -1679,6 +1736,11 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeRunFrame(JNIEnv *env, job
             return JNI_FALSE; /* reason already in g_last_error */
         }
         if (g_hw.context_reset) g_hw.context_reset();
+        /* v2.1.13: same re-assert as the load path — the recreated
+         * context (already given the viewport inside
+         * create_gl_context_locked) keeps the full window after the
+         * core's graphics init runs again. */
+        set_full_window_viewport();
         LOGI("GL context recreated, context_reset called");
     }
     int have_context = (g_context != EGL_NO_CONTEXT);
