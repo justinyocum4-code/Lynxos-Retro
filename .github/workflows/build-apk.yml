@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.8'
+        default: '2.1.9'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '70'
+        default: '71'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation disc games are recognized wherever their files sit in the folder, the library explains how each folder game was filed, and a game closed while loading now leaves a note instead of silence.'
+        default: 'Nintendo 64 now starts on the Parallel engine, which runs better on your phone; Mupen stays as the backup.'
 
 jobs:
   build:
@@ -58,9 +58,9 @@ jobs:
           sha256sum app/src/main/assets/native/pcsx_rearmed_libretro_android.so
           ls -la app/src/main/assets/native
 
-      - name: Fetch native N64 core (Parallel fallback)
-        # v1.5.0: Parallel stays as the fallback N64 core — Mupen
-        # GLES3 is first choice again (see the next step).
+      - name: Fetch native N64 core (Parallel)
+        # v2.1.9: Parallel is the first-choice N64 core — Mupen
+        # GLES3 is the fallback (see the next step).
         run: |
           mkdir -p app/src/main/assets/native
           curl -sL --retry 3 --retry-delay 5 -o /tmp/parallel_n64.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/parallel_n64_libretro_android.so.zip"
@@ -70,10 +70,10 @@ jobs:
           ls -la app/src/main/assets/native
 
       - name: Fetch native N64 core (Mupen GLES3)
-        # v1.5.0: Mupen is back as the first-choice N64 core — the
-        # GLES3 variant, for GLES 3.0 systems like the Onn box (the
+        # v2.1.9: Mupen is the fallback N64 core — the GLES3
+        # variant, for GLES 3.0 systems like the Onn box (the
         # GLES2 variant has graphical issues on such systems).
-        # Parallel stays as the fallback (step above). No pinned
+        # Parallel is the first choice (step above). No pinned
         # hash: nightly "latest" is fetched with retries + unzip -t,
         # and the .so hash is logged, never enforced.
         run: |
@@ -461,7 +461,7 @@ jobs:
                  pass, so its presence means a complete export. */
               /* Which system the export in progress is for ("psx" or
                  "n64") and, for N64, which core to launch
-                 ("mupen" first since v1.5.0; "parallel" is the
+                 ("parallel" first since v2.1.9; "mupen" is the
                  fallback). nativeEnd uses both to pick the player
                  Activity. */
               private String nativeSystem = "";
@@ -1050,13 +1050,17 @@ jobs:
                   private void launchNativePlayer(File gameFile) {
                       Intent i;
                       if ("n64".equals(nativeSystem)) {
-                          /* v1.5.0: Mupen GLES3 is the first-choice
-                             N64 core again — ask the player to try
-                             it first; Parallel is the fallback (see
-                             also nativeSetCore). */
-                          nativeCore = "mupen";
+                          /* v2.1.9: Parallel is the first-choice
+                             N64 core — ask the player to try it
+                             first; Mupen GLES3 is the fallback (see
+                             also nativeSetCore). Setting it here
+                             also stops overriding the page's
+                             nativeSetCore pick and
+                             nativeLaunchCached's Parallel pick, both
+                             of which already name Parallel. */
+                          nativeCore = "parallel";
                           i = new Intent(MainActivity.this, NativeN64PlayerActivity.class);
-                          i.putExtra("core", "mupen");
+                          i.putExtra("core", "parallel");
                       } else {
                           i = new Intent(MainActivity.this, NativePlayerActivity.class);
                           /* v1.6.0: the native player picks its core
@@ -1115,16 +1119,17 @@ jobs:
                       f.delete();
                   }
                   /* Native N64 player: which core the page picked
-                     ("mupen" or "parallel" since v1.5.0 — Mupen
-                     GLES3 first, Parallel fallback). Called right
+                     ("parallel" or "mupen" since v2.1.9 — Parallel
+                     first, Mupen GLES3 fallback). Called right
                      after nativeBegin for N64 games; nativeEnd uses
                      it to pick the player Activity. */
                   @JavascriptInterface
                   public void nativeSetCore(String core) {
-                      /* v1.5.0: Mupen is back — accept "mupen" and
-                         "parallel", and coerce anything else to
-                         "parallel" as a safety net, so the native
-                         side never gets an unknown core name. */
+                      /* Accept "mupen" and "parallel", and coerce
+                         anything else to "parallel" as a safety
+                         net (Parallel is the first choice since
+                         v2.1.9), so the native side never gets an
+                         unknown core name. */
                       if ("mupen".equals(core) || "parallel".equals(core)) {
                           nativeCore = core;
                       } else {
