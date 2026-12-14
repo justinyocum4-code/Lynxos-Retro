@@ -123,6 +123,23 @@ import java.util.concurrent.atomic.AtomicLong
  * speech contended with the game's audio and hitched the main
  * thread) and the spoken control summary. Failures are still
  * reported as text to the library screen, exactly as before.
+ *
+ * v2.0.11 (the last two tweaks): the v2.0.10 numbers proved
+ * the engine itself is the bottleneck — Brunswick averaged
+ * 21.6 of 60 fps reading from the app's own fast copy, with
+ * nothing dropped on the delivery side — so these two target
+ * the floor, not the ceiling: the worst stretches, where
+ * clock droop and thread placement live. While a game runs,
+ * the window asks the system for sustained performance mode
+ * (steadier clocks across a long session instead of the
+ * slow-down that creeps in as the phone warms up — the "fine
+ * at first, worse the longer it plays" pattern), and the core
+ * thread pins itself to the phone's fast processor cores
+ * (nativePinCurrentThreadToFastCores) before raising its own
+ * priority. The performance summary now names whether both
+ * were active, so the re-measurement can be compared against
+ * the v2.0.10 baseline honestly. Neither tweak claims to
+ * raise the engine's top speed in heavy scenes.
  */
 class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
 
@@ -302,6 +319,18 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     // vanished without a trace.
     @Volatile
     private var sessionId = 0L
+    // The v2.0.11 tweaks, recorded for the performance
+    // summary's attribution line. fastCorePinCount is written
+    // by the core thread (its first action) and read wherever
+    // the summary is stored: -1 until attempted, 0 when the
+    // pin did not take (scheduling left as the system chose
+    // it), otherwise the number of fast cores the thread is
+    // pinned to. sustainedPerfOn is set on the UI thread in
+    // onCreate and cleared again in finishPlayer.
+    @Volatile
+    private var fastCorePinCount = -1
+    @Volatile
+    private var sustainedPerfOn = false
     private var diagFramesRun = 0L
     private var diagWindowStartNanos = 0L
     private var audioRateCheckUntilNanos = 0L
@@ -507,6 +536,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeGetLastError(): String
     private external fun nativeGetVideoCallbacks(): Long
     private external fun nativeGetFramesPresented(): Long
+    private external fun nativePinCurrentThreadToFastCores(): Int
     private external fun nativeClose()
 
     /** Called from the native bridge on the core thread with one audio batch.
@@ -733,6 +763,22 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // Sustained performance (v2.0.11): while a game runs,
+        // ask the system to hold the processor clocks at a
+        // level it can sustain for the whole session instead
+        // of letting them droop as the phone warms up — the
+        // "fine at first, worse the longer it plays" pattern
+        // in Justin's reports. It is a window hint (API 24+);
+        // finishPlayer turns it back off, so the rest of the
+        // app is unaffected by it.
+        if (Build.VERSION.SDK_INT >= 24) {
+            try {
+                window.setSustainedPerformanceMode(true)
+                sustainedPerfOn = true
+            } catch (e: Exception) {
+                Log.w(TAG, "sustained performance mode failed", e)
+            }
+        }
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
         surfaceView = SurfaceView(this)
@@ -770,6 +816,21 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         // updates loadStage (logged here, named by the watchdog)
         // so a hang is diagnosable by stage, not just by silence.
         coreThread = Thread(null, Runnable {
+            // v2.0.11: pin this thread to the phone's fast cores
+            // FIRST, before anything else it does. The pin
+            // decides WHERE the thread runs; the priority raise
+            // below decides how it competes once it is there —
+            // so placement first, then priority. The pin fails
+            // soft (uniform cluster, unreadable sysfs, a refused
+            // call): the count comes back 0 and scheduling stays
+            // exactly as the system chose it. The result is kept
+            // for the performance summary's attribution line.
+            fastCorePinCount = try {
+                nativePinCurrentThreadToFastCores()
+            } catch (e: Throwable) {
+                Log.w(TAG, "fast-core pin failed", e)
+                0
+            }
             // v2.0.7: this thread does all emulation and GL work.
             // At the default priority it queues behind ordinary
             // app work, which shows up as uneven frame times even
@@ -1768,6 +1829,14 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         audioTrack = null
         writePerformanceSummaryOnExit()
+        // v2.0.11: hand the window's sustained-performance hint
+        // back — it was only ever for this game session. Done
+        // AFTER the final summary write above, which reads
+        // sustainedPerfOn for its attribution line.
+        if (sustainedPerfOn && Build.VERSION.SDK_INT >= 24) {
+            try { window.setSustainedPerformanceMode(false) } catch (e: Exception) { }
+            sustainedPerfOn = false
+        }
         finish()
     }
 
@@ -1831,12 +1900,27 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             else ""
             val route = sessionRouteLabel()
             val routeText = if (route.isNotEmpty()) " It was opened $route." else ""
+            // v2.0.11 attribution: were the two tweaks active
+            // for this session? Without this line the numbers
+            // cannot be compared against the v2.0.10 baseline —
+            // any change (or no change) would be unattributable.
+            // Both values are known before the frame loop starts
+            // (the pin is the core thread's first action, the
+            // window hint is set in onCreate), so even the
+            // incremental writes carry the true line.
+            val sustainedText = if (sustainedPerfOn) "Sustained performance on" else "Sustained performance off"
+            val pinText = when {
+                fastCorePinCount > 0 -> "fast cores pinned ($fastCorePinCount)"
+                fastCorePinCount == 0 -> "fast-core pinning did not take"
+                else -> "fast-core pinning not attempted"
+            }
+            val tweaksText = " $sustainedText, $pinText."
             val text = "Performance summary for $gameTitle (this is not an error — just numbers): " +
                 "played $minutes minutes $seconds seconds, averaged " +
                 String.format(Locale.US, "%.1f", avgFps) +
                 " of 60 frames a second$worst, $audioUnderrunsTotal sound underruns, " +
                 "${audioBatchesDropped.get()} dropped sound batches, " +
-                "${audioHoldTotal.get()} held sound batches.$routeText"
+                "${audioHoldTotal.get()} held sound batches.$routeText$tweaksText"
             getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
                 .putString("lastGameReport", text)
                 .putInt("lastGameReportVersion", appVersionCode())
