@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.8'
+        default: '2.0.9'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '58'
+        default: '59'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation 2 sound should play steadier: the player now banks much more sound ahead and bridges the short gaps when the engine runs behind, instead of dropping to silence, and it asks the phone screen for the 60-per-second rate the games are timed to. After a game ends normally, the Last game report screen holds a short performance summary with the real numbers (average frames a second, sound underruns) — it is labeled as not an error. Also, at your request: all spoken announcements are removed — the player and the library no longer speak on their own, and the how-to-play directions and the Read-it-aloud button are gone. The written Controls note on the library screen is removed too. Game reports still appear as text on the library screen and in Last game report, exactly as before. The full-screen picture, cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
+        default: 'The old crash message that kept reappearing in Last game report is gone for good: a crash record left over from an earlier version was being posted again every time the app opened, covering the new report — a crash record is now shown once and then cleared, and reports written by older versions are discarded the first time this version runs. The performance summary now appears after any normal play session, and it also names the way the game was opened and the average speed of the worst 10 seconds. PlayStation 2 games from your ROMs folder play from the copy our app saves (made once, announced, then reused) when the direct way of opening is refused, instead of through a held-open link — so during play the disc is read from the fastest storage on the device. This does not raise the top speed the game engine itself can reach in heavy scenes; it removes the last app-side variable in how the game is read. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
 
 jobs:
   build:
@@ -477,6 +477,11 @@ jobs:
                  Closed when the session ends or the next direct
                  launch replaces it. */
               private ParcelFileDescriptor directGameFd = null;
+              /* v2.0.9: why the folder-game copy route failed, in
+                 plain words for the final report (set by
+                 makeFolderGameCopy, read by doPlayFolderGame when
+                 every route has failed). */
+              private String folderCopyFailure = null;
               private boolean backArmed = false;
               private String pendingAuthUrl = null;
               private boolean pageReady = false;
@@ -584,6 +589,15 @@ jobs:
                  the diagnosis, and the label can never go stale
                  because every outcome consumes it. */
               private static String pendingPlayRoute = null;
+              /* v2.0.9: snapshot of pendingPlayRoute taken at
+                 launch time (see launchNativePlayer), read by the
+                 PS2 player when it writes its clean-exit
+                 performance summary. Separate from pendingPlayRoute
+                 so the summary can name the route even though the
+                 pending label was already consumed (or never set,
+                 for the page-driven flows). */
+              private static String lastLaunchRoute = null;
+              public static String getLastLaunchRoute() { return lastLaunchRoute; }
               /* Compose the report text exactly as the page composes
                  it in handlePlayerOutcome (v2.0.5) — used to write
                  the durable store NATIVELY, the moment an outcome
@@ -810,6 +824,13 @@ jobs:
                  read by the page on every library show, kept until a
                  newer report replaces it or he dismisses it. */
               private static final String LAST_REPORT_KEY = "lastGameReport";
+              /* v2.0.9: every write to the report store is stamped
+                 with the writing build's version code (this key).
+                 On the first launch of a newer build, migrateReport-
+                 Store discards any report an older build left —
+                 a leftover record must never outlive the build that
+                 wrote it (see migrateReportStore). */
+              private static final String LAST_REPORT_VERSION_KEY = "lastGameReportVersion";
               /* Crash recorder (v1.4.9): the native bridge writes a
                  crash report to filesDir/n64-crash.txt when the N64
                  player dies in native code. The file is never
@@ -819,10 +840,15 @@ jobs:
               private static final String N64_CRASH_FILE = "n64-crash.txt";
               private static final String CRASH_DISMISSED_KEY = "n64CrashDismissed";
               /* Crash recorder (v2.0.0): the PS2 bridge writes its
-                 crash report to filesDir/ps2-crash.txt, same
-                 fingerprint-dismissal pattern as the N64 file, with
-                 its own dismissed key so the two never mask each
-                 other. */
+                 crash report to filesDir/ps2-crash.txt. v2.0.9: the
+                 record is DELETED once checkPs2CrashReport has
+                 delivered it (the durable text lives in the report
+                 store) — the old fingerprint-only dismissal never
+                 fired, because the page no longer calls the dismiss
+                 bridge method, so the same ancient record was
+                 re-stored into the report on every launch, forever.
+                 The dismissed key remains only for pre-v2.0.9
+                 leftovers, which the first-run migration clears. */
               private static final String PS2_CRASH_FILE = "ps2-crash.txt";
               private static final String CRASH_DISMISSED_PS2_KEY = "ps2CrashDismissed";
               private static final long PLAYER_MARKER_MAX_AGE_MS = 10L * 60L * 1000L;
@@ -902,7 +928,8 @@ jobs:
                          reads (see LAST_REPORT_KEY). */
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                           .putString(LAST_CLOSE_KEY, record)
-                          .putString(LAST_REPORT_KEY, record).commit();
+                          .putString(LAST_REPORT_KEY, record)
+                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode()).commit();
                   } catch (Exception ignored) {}
               }
               /* v2.0.4: store a game report as the durable,
@@ -913,7 +940,52 @@ jobs:
                   if (text == null || text.isEmpty()) return;
                   try {
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(LAST_REPORT_KEY, text).commit();
+                          .putString(LAST_REPORT_KEY, text)
+                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode()).commit();
+                  } catch (Exception ignored) {}
+              }
+              /* v2.0.9: this build's own version code, read from
+                 the installed package (the workflow stamps it into
+                 the manifest at build time). -1 when unreadable;
+                 the migration below treats an unreadable current
+                 code as "unknown" and migrates anyway, so an
+                 unstamped or foreign report can never slip past
+                 it on a technicality. */
+              private int appVersionCode() {
+                  try {
+                      android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                      if (android.os.Build.VERSION.SDK_INT >= 28) return (int) pi.getLongVersionCode();
+                      return pi.versionCode;
+                  } catch (Exception e) { return -1; }
+              }
+              /* v2.0.9: first-launch migration for the report
+                 store. Runs once per build (from onCreate, before
+                 any onResume check can re-store anything): when
+                 the stored report was written by a DIFFERENT build
+                 (older, or unstamped — every pre-v2.0.9 write is
+                 unstamped), discard it and everything that could
+                 resurrect it: the close record, a leftover PS2
+                 crash file (whose text belongs to the old build's
+                 era and was already delivered then), and its
+                 dismissal fingerprint. Then stamp the current
+                 build so later launches skip all of this. A crash
+                 file written by THIS build is never touched here:
+                 the migration has already run by the time one can
+                 exist. */
+              private void migrateReportStore() {
+                  try {
+                      int current = appVersionCode();
+                      android.content.SharedPreferences prefs =
+                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE);
+                      int stamped = prefs.getInt(LAST_REPORT_VERSION_KEY, -1);
+                      if (current > 0 && stamped == current) return;
+                      android.content.SharedPreferences.Editor e = prefs.edit()
+                          .remove(LAST_REPORT_KEY)
+                          .remove(LAST_CLOSE_KEY)
+                          .remove(CRASH_DISMISSED_PS2_KEY)
+                          .putInt(LAST_REPORT_VERSION_KEY, current);
+                      e.commit();
+                      try { new File(getFilesDir(), PS2_CRASH_FILE).delete(); } catch (Exception ignored) {}
                   } catch (Exception ignored) {}
               }
               private static String escapeJs(String s) {
@@ -1288,6 +1360,18 @@ jobs:
                   /* Shared by both export paths: start the player
                      Activity for the finished game file. */
                   private void launchNativePlayer(File gameFile) {
+                      /* v2.0.9: snapshot the opening route for the
+                         player's clean-exit performance summary.
+                         pendingPlayRoute is set by the direct play
+                         paths (folder routes, local keeper) just
+                         before they post this launch, and consumed
+                         later by reportPlayerOutcome; the snapshot
+                         is a separate field, taken here, so the
+                         summary can name the channel even when no
+                         outcome is ever reported. Null for the
+                         page-driven flows — the player falls back
+                         to naming the channel from the file path. */
+                      lastLaunchRoute = pendingPlayRoute;
                       Intent i;
                       if ("n64".equals(nativeSystem)) {
                           /* v1.5.0: Mupen GLES3 is the first-choice
@@ -2171,8 +2255,26 @@ jobs:
                               directPlayResult(true, "");
                               return;
                           }
+                          /* v2.0.9: the copy route (Route C) now runs
+                             BEFORE the held-fd link route — see
+                             makeFolderGameCopy for the reason: during
+                             play the disc is streamed in small synchronous
+                             reads, and the saved copy is the fastest
+                             channel the app can prove. The link route
+                             below remains as the last resort when a copy
+                             cannot be made (for example, no room). */
+                          File copied = makeFolderGameCopy(title, docUri, name, supportJson, expectedSize, lastOpenWords);
+                          if (copied != null) {
+                              launchDirectGame(title, copied, "from the copy our app saved");
+                              directPlayResult(true, "");
+                              return;
+                          }
                           /* Route B: held fd + extension symlink
-                             (single-file games only). */
+                             (single-file games only). Last resort
+                             since v2.0.9: reached only when the
+                             copy route above could not be made —
+                             see makeFolderGameCopy for why the
+                             copy now goes first. */
                           if (isPs2GameExt(ext)) {
                               ParcelFileDescriptor pfd = null;
                               try {
@@ -2198,7 +2300,7 @@ jobs:
                                              strand the play exactly
                                              like route A did. On
                                              failure the fd is closed
-                                             below and route C runs. */
+                                             below and the play fails. */
                                           String linkWords = openFailureWords(link);
                                           if (linkWords == null) {
                                               launchDirectGame(title, link, "through a link our app holds open to the file in your ROMs folder");
@@ -2212,16 +2314,50 @@ jobs:
                                   if (!linked) closeDirectGameFd();
                               }
                           }
-                          /* Route C: one-time copy into the
-                             extract-once cache (main + support),
-                             then play the copy — and every later
-                             play hits the finished cache first. This
-                             route reads through the ContentResolver,
-                             the channel the folder grant actually
-                             covers, so it cannot be permission-
-                             denied for a granted file. Announce it:
-                             copying a DVD image takes minutes, and a
-                             long silent operation reads as broken. */
+                          /* Every route failed: report the copy's own
+                             specific reason when it gave one, otherwise
+                             the general message with the last open
+                             problem. */
+                          if (folderCopyFailure != null) {
+                              directPlayResult(false, folderCopyFailure);
+                          } else {
+                              directPlayResult(false, "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
+                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".");
+                          }
+                      } catch (Exception e) {
+                          directPlayResult(false, "The game could not be started from your ROMs folder.");
+                      }
+                  }
+
+
+                  /* v2.0.9: Route C as a callable step — copy the
+                     folder game into the extract-once cache through
+                     the ContentResolver (the channel the folder
+                     grant actually covers) and return the copied
+                     main file, or null with folderCopyFailure set
+                     to plain words for the report. This route now
+                     runs BEFORE the held-fd link route. Why: during
+                     play, the core streams the disc in thousands of
+                     small synchronous reads. Through the link, every
+                     read lands on a descriptor owned by whatever
+                     provider sits behind the folder URI — a real
+                     file for the built-in storage provider, but a
+                     pipe through another process for USB and
+                     third-party providers, and the app cannot tell
+                     which it got. Through the copy, every read is a
+                     plain read of an app-private file on this
+                     device's own storage — the fastest channel the
+                     app has, and the same one every other play path
+                     uses. The copy costs minutes once per game
+                     (announced below, never silent) and is then
+                     reused on every later play; a folder game whose
+                     real path OPENS (route A) still plays in place
+                     and never reaches here. */
+                  private File makeFolderGameCopy(String title, Uri docUri, String name,
+                                                  String supportJson, long expectedSize,
+                                                  String lastOpenWords) {
+                      folderCopyFailure = null;
+                      try {
                           MainActivity.this.announceSpoken("The direct ways of opening " + title + " did not work, so our app is saving its own copy of the game. This can take a while for a big game.");
                           File tmpDir = extractCacheTempDir(title, "ps2");
                           deleteRecursive(tmpDir);
@@ -2231,19 +2367,19 @@ jobs:
                           long written = copyDocToFile(docUri, mainFile);
                           if (written <= 0) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
-                                  (lastOpenWords != null ? " — the last problem was: " + lastOpenWords : "") + ".");
-                              return;
+                              folderCopyFailure = "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
+                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".";
+                              return null;
                           }
                           /* v2.0.5: a copy that disagrees with the
                              size the folder scan recorded is our
-                             damaged copy — remove it and say so,
+                             damaged copy \u2014 remove it and say so,
                              instead of handing the core short bytes
                              and reporting a read failure. */
                           if (expectedSize > 0 && written != expectedSize) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "The copy our app made of the game came out the wrong size, so it was removed. Try playing it again and a fresh copy will be made.");
-                              return;
+                              folderCopyFailure = "The copy our app made of the game came out the wrong size, so it was removed. Try playing it again and a fresh copy will be made.";
+                              return null;
                           }
                           try {
                               JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
@@ -2252,31 +2388,31 @@ jobs:
                                   File sf = new File(tmpDir, baseNameOf(s.optString("name", "")));
                                   if (copyDocToFile(Uri.parse(s.optString("docUri", "")), sf) <= 0) {
                                       deleteRecursive(tmpDir);
-                                      directPlayResult(false, "A file this game needs could not be read from your ROMs folder.");
-                                      return;
+                                      folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
+                                      return null;
                                   }
                               }
                           } catch (Exception e) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "A file this game needs could not be read from your ROMs folder.");
-                              return;
+                              folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
+                              return null;
                           }
                           if (!writeMainFile(tmpDir, mainFile.getName(), written)) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "The game could not be prepared on this device.");
-                              return;
+                              folderCopyFailure = "The game could not be prepared on this device.";
+                              return null;
                           }
                           File dir = extractCacheDir(title, "ps2");
                           deleteRecursive(dir);
                           if (!tmpDir.renameTo(dir)) {
                               deleteRecursive(tmpDir);
-                              directPlayResult(false, "The game could not be prepared on this device.");
-                              return;
+                              folderCopyFailure = "The game could not be prepared on this device.";
+                              return null;
                           }
-                          launchDirectGame(title, new File(dir, mainFile.getName()), "from the copy our app saved");
-                          directPlayResult(true, "");
+                          return new File(dir, mainFile.getName());
                       } catch (Exception e) {
-                          directPlayResult(false, "The game could not be started from your ROMs folder.");
+                          folderCopyFailure = "The game could not be prepared on this device.";
+                          return null;
                       }
                   }
 
@@ -2842,6 +2978,11 @@ jobs:
                   }
                   webView = new WebView(this);
                   instance = this;
+                  /* v2.0.9: discard any game report an older build
+                     left behind (and the leftover crash record that
+                     could re-post it) before the first onResume
+                     check runs — see migrateReportStore. */
+                  migrateReportStore();
                   webView.setBackgroundColor(0xFF000000);
                   WebSettings s = webView.getSettings();
                   s.setJavaScriptEnabled(true);
@@ -3203,6 +3344,27 @@ jobs:
                       storeGameReport(ps2CrashCombinedText);
                       speakCrashSummary(ps2CrashCombinedText);
                       crashReportSpoken = true;
+                      /* v2.0.9: the record is now CONSUMED. Through
+                         v2.0.8 this file was never deleted and its
+                         dismissal was a fingerprint only the page
+                         could set — but the page no longer calls
+                         the dismiss method, so the fingerprint was
+                         never recorded and this check re-stored the
+                         same crash text into the report store on
+                         EVERY resume: it overwrote the player's
+                         "game running" clear and the clean-exit
+                         performance summary after every session,
+                         which is why Last game report showed a
+                         crash from an old build forever. The
+                         durable text now lives in the store above;
+                         deleting the file makes delivery exactly
+                         once. A future crash writes a fresh file
+                         and is delivered the same way, once. */
+                      try { f.delete(); } catch (Exception ignored) {}
+                      try {
+                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(CRASH_DISMISSED_PS2_KEY).apply();
+                      } catch (Exception ignored) {}
                   } catch (Exception ignored) {}
               }
 
