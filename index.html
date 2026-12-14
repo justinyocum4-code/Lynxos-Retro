@@ -40,9 +40,9 @@
      v1.5.0 page): dark cards in the current library look, the
      record text near-white and copyable; the crash record
      keeps its line breaks and scrolls past a cap. */
-  #lastPlayerCloseWrap, #lastN64CrashWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
-  #lastPlayerClose { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
-  #lastN64Crash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
+  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #lastPlayerClose, #ps1AudioDiag { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
+  #lastN64Crash, #lastMainCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   #gameList li { display: flex; flex-direction: column; }
   @media (min-width: 720px) {
@@ -88,7 +88,7 @@
   body.tv h2 { font-size: 38px; }
   body.tv button { font-size: 28px; min-height: 76px; padding: 16px 28px; }
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
-  body.tv #lastPlayerClose, body.tv #lastN64Crash { font-size: 22px; }
+  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag { font-size: 22px; }
   body.tv #gameList { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 22px; }
   body.tv .game-card { min-height: 170px; padding: 26px; }
   body.tv .game-options { min-height: 64px; font-size: 24px; }
@@ -142,6 +142,14 @@
       <p id="lastN64Crash" role="status"></p>
       <button type="button" id="dismissLastCrashBtn">Dismiss</button>
     </div>
+    <div id="lastMainCrashWrap" hidden>
+      <p id="lastMainCrash" role="status"></p>
+      <button type="button" id="dismissLastMainCrashBtn">Dismiss</button>
+    </div>
+    <div id="ps1AudioDiagWrap" hidden>
+      <p id="ps1AudioDiag" role="status"></p>
+      <button type="button" id="dismissPs1DiagBtn">Dismiss</button>
+    </div>
     <ul id="gameList" role="list"></ul>
     <p id="emptyState" class="note" hidden></p>
     <div class="actions">
@@ -150,8 +158,10 @@
     <div class="actions">
       <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
       <button type="button" id="rescanFolderBtn">Rescan folder</button>
+      <button type="button" id="psBiosBtn">PlayStation BIOS</button>
     </div>
     <p class="note" id="romsFolderNote">Pick the folder where your games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
+    <p class="note" id="psBiosStatus" role="status">PlayStation BIOS: not set — a built-in substitute is used.</p>
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
@@ -543,6 +553,8 @@
     if (name === 'library') {
       refreshLastPlayerClose();
       refreshLastN64Crash();
+      refreshLastMainCrash();
+      refreshPs1AudioDiag();
     }
   }
 
@@ -629,6 +641,80 @@
     if (wrap) wrap.hidden = true;
   }
 
+  // Main-player crash recorder (v2.1.10): the same recorder,
+  // armed by the main player (PlayStation above all) against
+  // main-crash.txt. Same rules as the N64 block: shown next to
+  // the Last-game line, dismissing only marks it seen, and a
+  // new crash shows again.
+  function refreshLastMainCrash() {
+    try {
+      var el = $('lastMainCrash'), wrap = $('lastMainCrashWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastMainCrash) {
+        record = window.LynxosRetro.getLastMainCrash() || '';
+      }
+      if (record) {
+        el.textContent = 'Last crash: ' + record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearLastMainCrash() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastMainCrash) {
+        window.LynxosRetro.clearLastMainCrash();
+      }
+    } catch (e) {}
+    var el = $('lastMainCrash'), wrap = $('lastMainCrashWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // PlayStation audio diagnostics (v2.1.10 wires the line up;
+  // the player has reported it since v1.4.12): the main player
+  // stores one line a second while a PlayStation game runs —
+  // frames a second, underruns, batch size, rate — and the
+  // bridge getter existed all along, but no page code ever
+  // read it. Shown as stored (the line names its game), with
+  // the same Dismiss as the other blocks. It is NOT cleared
+  // when a game starts: the next PlayStation game overwrites
+  // it within a second of running, and clearing it on start
+  // would erase the previous game's final numbers before
+  // they could be read.
+  function refreshPs1AudioDiag() {
+    try {
+      var el = $('ps1AudioDiag'), wrap = $('ps1AudioDiagWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastPS1AudioDiag) {
+        record = window.LynxosRetro.getLastPS1AudioDiag() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearPs1AudioDiag() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastPS1AudioDiag) {
+        window.LynxosRetro.clearLastPS1AudioDiag();
+      }
+    } catch (e) {}
+    var el = $('ps1AudioDiag'), wrap = $('ps1AudioDiagWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
   // ---------- Console menu + library ----------
 
   // v2.1.7: buildTabs keeps its name and its callers (init,
@@ -707,7 +793,8 @@
     [
       { label: 'Add a game', run: goAddGame },
       { label: 'Pick ROMs folder', run: pickRomsFolder },
-      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } }
+      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } },
+      { label: 'PlayStation BIOS', run: pickBiosFile }
     ].forEach(function (item) {
       var li = document.createElement('li');
       li.setAttribute('role', 'listitem');
@@ -1254,6 +1341,50 @@
     }
   }
 
+  // PlayStation BIOS (v2.1.10): the button opens a single-file
+  // picker; the app copies the picked file into the player's
+  // system folder and remembers its name, and the player hands
+  // the name to the core as pcsx_rearmed_bios. Picking again
+  // replaces the installed BIOS. The status line under the
+  // folder buttons always names the installed file (or says
+  // the built-in substitute is in use), as copyable text.
+  function pickBiosFile() {
+    if (!window.LynxosRetro || !window.LynxosRetro.pickBiosFile) {
+      announce('Picking a BIOS file is not available in this version.');
+      return;
+    }
+    announce('Pick your PlayStation BIOS file.');
+    try {
+      window.LynxosRetro.pickBiosFile();
+    } catch (e) {
+      announce('The file picker could not be opened.');
+    }
+  }
+
+  function updateBiosStatus() {
+    var el = $('psBiosStatus');
+    if (!el) return;
+    var name = '';
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.biosFileName) {
+        name = window.LynxosRetro.biosFileName() || '';
+      }
+    } catch (e) {}
+    el.textContent = name
+      ? 'PlayStation BIOS: ' + name
+      : 'PlayStation BIOS: not set — a built-in substitute is used.';
+  }
+
+  // Called by the app when the BIOS picker closes.
+  window.__biosPickResult = function (ok, name) {
+    if (!ok) {
+      announce('No BIOS file was picked.');
+      return;
+    }
+    announce('PlayStation BIOS saved: ' + (name || 'BIOS file') + '.');
+    updateBiosStatus();
+  };
+
   // Called by the app when the folder picker closes.
   window.__romsFolderPickResult = function (ok) {
     if (!ok) {
@@ -1481,6 +1612,7 @@
     // them (the crash file itself stays put either way).
     clearLastPlayerClose();
     clearLastN64Crash();
+    clearLastMainCrash();
     // PlayStation and the 2D systems run on the native player (real
     // ARM code, not the browser): export the game file to the app
     // and hand it over. Nintendo DS stays on the web player below.
@@ -2842,6 +2974,9 @@
     renderList();
     refreshLastPlayerClose();
     refreshLastN64Crash();
+    refreshLastMainCrash();
+    refreshPs1AudioDiag();
+    updateBiosStatus();
 
     $('tvMenuBtn').addEventListener('click', openTvMenu);
     $('tvMenuCloseBtn').addEventListener('click', function () { closeTvMenu(true); });
@@ -2849,6 +2984,8 @@
     $('consoleMenuCloseBtn').addEventListener('click', function () { closeConsoleMenu(true); });
     $('dismissLastCloseBtn').addEventListener('click', clearLastPlayerClose);
     $('dismissLastCrashBtn').addEventListener('click', clearLastN64Crash);
+    $('dismissLastMainCrashBtn').addEventListener('click', clearLastMainCrash);
+    $('dismissPs1DiagBtn').addEventListener('click', clearPs1AudioDiag);
     $('addGameBtn').addEventListener('click', goAddGame);
     $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('addSaveBtn').addEventListener('click', addGame);
@@ -2857,6 +2994,7 @@
     $('editCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('romsFolderBtn').addEventListener('click', pickRomsFolder);
     $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
+    $('psBiosBtn').addEventListener('click', pickBiosFile);
     $('backBtn').addEventListener('click', function () { location.reload(); });
 
     updateRomsFolderNote('');
