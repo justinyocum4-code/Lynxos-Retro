@@ -178,6 +178,9 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+/* v2.0.11: sched_setaffinity / CPU_SET for the fast-core pin
+   below live behind _GNU_SOURCE in bionic's <sched.h>. */
+#define _GNU_SOURCE
 /* v2.0.4: 64-bit file offsets even on 32-bit Android (the TV) —
    a PS2 DVD image is commonly over 2 GiB, and a 32-bit ftell()
    overflows negative on one, which the load probe below would
@@ -196,6 +199,7 @@
 #include <jni.h>
 #include <limits.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -2433,6 +2437,97 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeGetFramesPresented(JNIEnv
     (void)env;
     (void)thiz;
     return (jlong)g_frames_presented;
+}
+
+/* ----- Fast-core pinning (v2.0.11) -----
+ *
+ * The phone (Dimensity 6300) mixes two fast Cortex-A76 cores
+ * with six slow Cortex-A55s, and the Android scheduler is free
+ * to park the emulation thread on the slow cluster — where a
+ * core that is already the bottleneck loses roughly another
+ * factor of two. The bridge cannot raise the engine's ceiling,
+ * but it can stop the scheduler from lowering the floor: this
+ * entry, called by the core thread itself as its first action,
+ * reads every online CPU's maximum frequency from sysfs, finds
+ * the fastest cluster, and restricts the calling thread to it
+ * with sched_setaffinity.
+ *
+ * Everything fails soft: unreadable sysfs, a single uniform
+ * cluster (the TV's identical cores — pinning would restrict
+ * the thread to the set it already has, so it is reported as
+ * no pin), or a refused affinity call all leave scheduling
+ * exactly as the system chose it. The return value says what
+ * happened: the number of fast cores pinned to, or 0 when no
+ * pin was applied. Only the core thread is pinned; the audio
+ * drain thread keeps its own priority and its tiny workload on
+ * whatever core the scheduler likes, so it never contends with
+ * the core for the fast pair. */
+static long read_cpu_max_freq(int cpu) {
+    static const char *const names[] = { "cpuinfo_max_freq", "scaling_max_freq" };
+    char path[128];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        snprintf(path, sizeof(path),
+                 "/sys/devices/system/cpu/cpu%d/cpufreq/%s", cpu, names[i]);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        long value = -1;
+        if (fscanf(f, "%ld", &value) != 1) value = -1;
+        fclose(f);
+        if (value > 0) return value;
+    }
+    return -1;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_lynxosretro_app_NativePs2PlayerActivity_nativePinCurrentThreadToFastCores(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    long online_l = sysconf(_SC_NPROCESSORS_ONLN);
+    if (online_l <= 0) online_l = sysconf(_SC_NPROCESSORS_CONF);
+    if (online_l <= 0 || online_l > CPU_SETSIZE) {
+        LOGW("fast-core pin: cannot count CPUs (%ld), leaving scheduling alone", online_l);
+        return 0;
+    }
+    int online = (int)online_l;
+    long freqs[CPU_SETSIZE];
+    long fastest = -1;
+    int readable = 0;
+    for (int i = 0; i < online; i++) {
+        freqs[i] = read_cpu_max_freq(i);
+        if (freqs[i] > 0) {
+            readable++;
+            if (freqs[i] > fastest) fastest = freqs[i];
+        }
+    }
+    if (readable == 0 || fastest <= 0) {
+        LOGW("fast-core pin: no CPU frequencies readable, leaving scheduling alone");
+        return 0;
+    }
+    cpu_set_t fast_set;
+    CPU_ZERO(&fast_set);
+    int fast_count = 0;
+    for (int i = 0; i < online; i++) {
+        if (freqs[i] == fastest) {
+            CPU_SET(i, &fast_set);
+            fast_count++;
+        }
+    }
+    if (fast_count <= 0 || fast_count >= online) {
+        /* One uniform cluster (or, impossibly, none at the top):
+         * pinning would not move the thread anywhere it cannot
+         * already go, so report "no pin" rather than claim a
+         * tweak that did nothing. */
+        LOGI("fast-core pin: %d of %d CPUs share the top frequency - uniform cluster, no pin",
+             fast_count, online);
+        return 0;
+    }
+    if (sched_setaffinity(0, sizeof(fast_set), &fast_set) != 0) {
+        LOGW("fast-core pin: sched_setaffinity failed (%s), leaving scheduling alone",
+             strerror(errno));
+        return 0;
+    }
+    LOGI("fast-core pin: core thread pinned to %d fast CPU(s) at %ld kHz", fast_count, fastest);
+    return fast_count;
 }
 
 JNIEXPORT void JNICALL
