@@ -301,6 +301,22 @@ static long g_fps_second;
  * producing video. */
 static volatile long g_video_cb_total;
 static volatile long g_frames_presented;
+/* Screen fit (v2.1.10): the size of the frame the core actually
+ * rendered, from the video callback (written on the core thread,
+ * the only thread that runs the core). The cores set their GL
+ * viewport in rendered pixels, so on a full-size window the
+ * picture occupied only the bottom-left corner of the surface at
+ * its native size. nativeRunFrame keeps the window's buffer
+ * geometry equal to this size, so the compositor scales the
+ * buffer into the Activity's fit-center SurfaceView and the
+ * picture fills it at the right shape. g_buffer_w/h are the
+ * geometry last applied (core thread only); g_window_visual is
+ * the EGL native visual id the geometry calls must repeat. */
+static volatile int g_render_w;
+static volatile int g_render_h;
+static int g_buffer_w;
+static int g_buffer_h;
+static EGLint g_window_visual;
 
 /* Audio upcall back into Kotlin. The core thread is a Java thread, so
  * GetEnv normally succeeds; the attach path covers a core-spawned
@@ -355,6 +371,12 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     g_video_cb_total++;
     if (data == LR_HW_FRAME_BUFFER_VALID) {
         g_frame_ready = 1;
+        /* Screen fit (v2.1.10): remember the rendered size; the
+         * present path sizes the window buffers to it. */
+        if (width > 0 && height > 0) {
+            g_render_w = (int)width;
+            g_render_h = (int)height;
+        }
     } else if (data == NULL) {
         /* Duplicated frame: skip the present. */
     } else {
@@ -441,6 +463,16 @@ static int g_crash_fd = -1;
 static char g_crash_path[PATH_MAX] = "";
 static char g_crash_core[64] = "";
 static volatile sig_atomic_t g_crash_handling = 0;
+/* Main-player mode (v2.1.10): the same recorder, armed by
+ * NativePlayerActivity (the libretro-kmp player, which has no
+ * native code of its own) against filesDir/main-crash.txt. While
+ * set, the record names the main player's core, the " GLES<n>"
+ * suffix (N64 GL state) is suppressed, and the bases list is the
+ * main player's set, captured by crash_capture_bases_main. Only
+ * one player runs at a time, so the recorder has exactly one
+ * owner at any moment; each player's arm/disarm sets the mode. */
+static volatile sig_atomic_t g_crash_main_mode = 0;
+static char g_main_core_so[128] = "";
 static struct {
     const char *name;
     uintptr_t start;
@@ -540,7 +572,7 @@ static void crash_handler(int sig, siginfo_t *info, void *ucontext) {
            (rather than a misleading default). Folded into the
            "core" line because MainActivity's crash-summary parser
            displays that line and ignores unknown ones. */
-        if (g_hw_active) {
+        if (g_hw_active && !g_crash_main_mode) {
             crash_write_str(" GLES");
             crash_write_dec(g_gl_actual_version);
         }
@@ -612,16 +644,7 @@ static void crash_install_handlers(void) {
  * Only the directory of the first sighting of a basename is kept:
  * the same basename could exist in two places (e.g. libEGL in
  * /system and /vendor) and the loaded one is the first mapped. */
-static void crash_capture_bases(void) {
-    static const char *names[CRASH_MAX_LIBS] = {
-        "liblynxos_n64_jni.so",
-        "parallel_n64_libretro_android.so",
-        "mupen64plus_next_gles3_libretro_android.so",
-        "libEGL.so",
-        "libGLESv3.so",
-        "libGLESv2.so",
-        "libc.so"
-    };
+static void crash_capture_bases_impl(const char *const *names, int name_count) {
     static char first_dir[CRASH_MAX_LIBS][PATH_MAX];
     g_crash_lib_count = 0;
     FILE *f = fopen("/proc/self/maps", "r");
@@ -655,7 +678,7 @@ static void crash_capture_bases(void) {
         /* Trim the trailing newline for an exact basename match. */
         size_t plen = strlen(path);
         while (plen > 0 && (path[plen - 1] == '\n' || path[plen - 1] == '\r')) path[--plen] = '\0';
-        for (int i = 0; i < CRASH_MAX_LIBS; i++) {
+        for (int i = 0; i < name_count; i++) {
             if (!names[i]) continue;
             size_t nl = strlen(names[i]);
             if (plen < nl || strcmp(path + plen - nl, names[i]) != 0) continue;
@@ -698,7 +721,7 @@ static void crash_capture_bases(void) {
      * already has a real start AND end. */
     {
         Dl_info info;
-        if (dladdr((const void *)crash_capture_bases, &info) && info.dli_fbase) {
+        if (dladdr((const void *)crash_capture_bases_impl, &info) && info.dli_fbase) {
             int found = 0;
             for (int j = 0; j < g_crash_lib_count; j++) {
                 if (g_crash_libs[j].name == names[0]) { found = 1; break; }
@@ -741,6 +764,38 @@ static void crash_capture_bases(void) {
     }
 }
 
+/* The N64 player's bases: this bridge, both N64 cores, the GL
+ * libs and libc (plus [vdso], handled inside the impl). */
+static void crash_capture_bases(void) {
+    static const char *names[7] = {
+        "liblynxos_n64_jni.so",
+        "parallel_n64_libretro_android.so",
+        "mupen64plus_next_gles3_libretro_android.so",
+        "libEGL.so",
+        "libGLESv3.so",
+        "libGLESv2.so",
+        "libc.so"
+    };
+    crash_capture_bases_impl(names, 7);
+}
+
+/* The main player's bases (v2.1.10): this bridge (the handler
+ * lives here), the core actually loaded for the system being
+ * played, libretro-kmp's own bridge .so, the GL libs and libc
+ * (plus [vdso]). The core .so is named by the arm call because
+ * it differs per system. */
+static void crash_capture_bases_main(const char *core_so) {
+    const char *names[7];
+    names[0] = "liblynxos_n64_jni.so";
+    names[1] = core_so;
+    names[2] = "liblibretro_jni.so";
+    names[3] = "libEGL.so";
+    names[4] = "libGLESv2.so";
+    names[5] = "libGLESv3.so";
+    names[6] = "libc.so";
+    crash_capture_bases_impl(names, 7);
+}
+
 /* Resolve the crash file path and capture the .so bases at init.
  * The file itself is NOT opened here (v1.4.11): opening it with
  * O_TRUNC on every launch wiped the previous crash record before
@@ -781,6 +836,7 @@ static void crash_setup(JNIEnv *env, jobject activity) {
             }
         }
     }
+    g_crash_main_mode = 0;
     crash_capture_bases();
     crash_install_handlers();
     LOGI("crash recorder armed: %s (file opens on crash)", g_crash_path);
@@ -995,6 +1051,12 @@ static bool create_gl_context_locked(void) {
     LOGI("EGL config: depth %d stencil %d visual %d (GLES %d)",
          depth, stencil, visual, version);
     ANativeWindow_setBuffersGeometry(g_window, 0, 0, visual);
+    /* Screen fit (v2.1.10): a fresh surface starts at its default
+     * (view) size; the present path re-sizes the buffers to the
+     * rendered frame size before the first swap. */
+    g_window_visual = visual;
+    g_buffer_w = ANativeWindow_getWidth(g_window);
+    g_buffer_h = ANativeWindow_getHeight(g_window);
     LOGI("surface size: %dx%d",
          ANativeWindow_getWidth(g_window), ANativeWindow_getHeight(g_window));
     g_surface = eglCreateWindowSurface(g_display, config, g_window, NULL);
@@ -1381,6 +1443,10 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_video_cb_count = 0;
     g_video_cb_total = 0;
     g_frames_presented = 0;
+    g_render_w = 0;
+    g_render_h = 0;
+    g_buffer_w = 0;
+    g_buffer_h = 0;
     g_input_log_count = 0;
     g_missing_sym_count = 0;
     g_fps_frames = 0;
@@ -1653,6 +1719,27 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeRunFrame(JNIEnv *env, job
     if (g_frame_ready) {
         pthread_mutex_lock(&g_gl_mutex);
         if (g_context != EGL_NO_CONTEXT && g_surface != EGL_NO_SURFACE) {
+            /* Screen fit (v2.1.10): the core draws at its rendered
+             * size in the corner of whatever buffers it is given.
+             * Keep the buffers at the rendered size instead, so
+             * the frame fills them exactly and the compositor
+             * scales the buffer into the Activity's fit-center
+             * SurfaceView. Applied here, before the swap, so the
+             * first presented frame already fills the screen, and
+             * re-applied whenever the core changes its render
+             * size. */
+            if (g_window && g_render_w > 0 && g_render_h > 0 &&
+                (g_render_w != g_buffer_w || g_render_h != g_buffer_h)) {
+                if (ANativeWindow_setBuffersGeometry(g_window, g_render_w,
+                        g_render_h, g_window_visual) == 0) {
+                    LOGI("buffers geometry -> %dx%d (rendered frame size)",
+                         g_render_w, g_render_h);
+                    g_buffer_w = g_render_w;
+                    g_buffer_h = g_render_h;
+                } else {
+                    LOGW("setBuffersGeometry %dx%d failed", g_render_w, g_render_h);
+                }
+            }
             if (eglSwapBuffers(g_display, g_surface)) g_frames_presented++;
             else log_egl("eglSwapBuffers");
         }
@@ -1795,4 +1882,103 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeClose(JNIEnv *env, jobjec
     g_crash_core[0] = '\0';
     g_title[0] = '\0';
     LOGI("nativeClose done");
+}
+
+/* ---------- main-player crash recorder (v2.1.10) ----------
+ *
+ * The main player (NativePlayerActivity, libretro-kmp) has no
+ * native code of its own, so a native death in a PS1 / 2D core
+ * used to leave only the launch marker and load stage behind.
+ * These exports arm the SAME recorder for that player, against
+ * filesDir/main-crash.txt and with the main player's bases set.
+ * The record format is identical, so MainActivity formats it
+ * with the same formatCrashSummary. Arming never fails a launch:
+ * any problem here just leaves the recorder off. */
+
+/* path: the crash file (filesDir/main-crash.txt). coreId: the
+ * display name written on the record's "core" line (e.g.
+ * "pcsx_rearmed"). coreSo: the loaded core's .so file name, for
+ * the bases list. title / step: the record's title and step
+ * lines — the step is kept current by nativeSetMainCrashStep. */
+JNIEXPORT jboolean JNICALL
+Java_com_lynxosretro_app_NativePlayerActivity_nativeArmMainCrashRecorder(JNIEnv *env, jobject thiz,
+        jstring jpath, jstring jcore_id, jstring jcore_so, jstring jtitle, jstring jstep) {
+    (void)thiz;
+    if (!jpath || !jcore_so) return JNI_FALSE;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    const char *core_so = (*env)->GetStringUTFChars(env, jcore_so, NULL);
+    if (!path || !core_so) {
+        if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
+        if (core_so) (*env)->ReleaseStringUTFChars(env, jcore_so, core_so);
+        return JNI_FALSE;
+    }
+    if (g_crash_fd >= 0) {
+        close(g_crash_fd);
+        g_crash_fd = -1;
+    }
+    snprintf(g_crash_path, sizeof g_crash_path, "%s", path);
+    snprintf(g_main_core_so, sizeof g_main_core_so, "%s", core_so);
+    if (jcore_id) {
+        const char *core_id = (*env)->GetStringUTFChars(env, jcore_id, NULL);
+        if (core_id) {
+            snprintf(g_crash_core, sizeof g_crash_core, "%s", core_id);
+            (*env)->ReleaseStringUTFChars(env, jcore_id, core_id);
+        }
+    }
+    if (jtitle) {
+        const char *title = (*env)->GetStringUTFChars(env, jtitle, NULL);
+        if (title) {
+            snprintf(g_title, sizeof g_title, "%s", title);
+            (*env)->ReleaseStringUTFChars(env, jtitle, title);
+        }
+    }
+    if (jstep) {
+        const char *step = (*env)->GetStringUTFChars(env, jstep, NULL);
+        if (step) {
+            snprintf(g_last_bridge_step, sizeof g_last_bridge_step, "%s", step);
+            (*env)->ReleaseStringUTFChars(env, jstep, step);
+        }
+    }
+    (*env)->ReleaseStringUTFChars(env, jpath, path);
+    (*env)->ReleaseStringUTFChars(env, jcore_so, core_so);
+    g_crash_main_mode = 1;
+    /* The player arms this after its core object exists (the
+     * core .so is dlopened by then) and before loadGame, so the
+     * bases captured here already include the core — the same
+     * reason the N64 side re-captures after dlopen. */
+    crash_capture_bases_main(g_main_core_so);
+    crash_install_handlers();
+    LOGI("main crash recorder armed: %s (core %s)", g_crash_path, g_crash_core);
+    return JNI_TRUE;
+}
+
+/* Keep the record's step line current with the player's load
+ * stage. Cheap: one bounded string copy, no allocation, safe to
+ * call on the load thread at each stage change. A no-op unless
+ * the main recorder is the armed one. */
+JNIEXPORT void JNICALL
+Java_com_lynxosretro_app_NativePlayerActivity_nativeSetMainCrashStep(JNIEnv *env, jobject thiz,
+        jstring jstep) {
+    (void)thiz;
+    if (!g_crash_main_mode || !jstep) return;
+    const char *step = (*env)->GetStringUTFChars(env, jstep, NULL);
+    if (step) {
+        snprintf(g_last_bridge_step, sizeof g_last_bridge_step, "%s", step);
+        (*env)->ReleaseStringUTFChars(env, jstep, step);
+    }
+}
+
+/* The main player exited cleanly: the recorder forgets the game,
+ * so a later unrelated native crash is not written up as a main
+ * -player crash. The crash file itself is left alone —
+ * MainActivity owns reading it. */
+JNIEXPORT void JNICALL
+Java_com_lynxosretro_app_NativePlayerActivity_nativeDisarmMainCrashRecorder(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    g_crash_main_mode = 0;
+    g_crash_path[0] = '\0';
+    g_crash_core[0] = '\0';
+    g_title[0] = '\0';
+    LOGI("main crash recorder disarmed");
 }
