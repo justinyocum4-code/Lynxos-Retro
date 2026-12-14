@@ -23,30 +23,22 @@
   [role="tablist"] { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 16px 0; }
   [role="tab"] { font-size: 18px; min-height: 52px; }
   [role="tab"][aria-selected="true"] { background: #F5C518; color: #000000; font-weight: bold; }
-  /* Card grid (v2.0.4): games sit SIDE BY SIDE — two cards
-     across on a phone in portrait, more across as the screen
-     widens, four-plus on TV (the body.tv rule below). The list
-     was already a grid, but its 280px minimum track forced a
-     single stacked column at phone widths. Each grid cell is
-     one <li> holding the card and its Options button, so the
-     DOM order — and with it the TalkBack and D-pad focus
-     order — runs left to right, top to bottom, unchanged. */
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
   #gameList li { display: flex; flex-direction: column; }
   @media (min-width: 720px) {
     #gameList { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
   }
-  .game-card { display: block; width: 100%; flex: 1 1 auto; text-align: left; background: #141414; border: 2px solid #555555; border-radius: 12px; padding: 12px; margin: 0; min-height: 110px; }
+  .game-card { display: block; width: 100%; flex: 1 1 auto; text-align: left; background: #141414; border: 2px solid #555555; border-radius: 12px; padding: 16px; margin: 0; min-height: 110px; }
   .game-card:focus { border-color: #F5C518; outline: 3px solid #F5C518; outline-offset: 2px; }
   .game-options { display: block; width: 100%; margin: 8px 0 0 0; min-height: 48px; font-size: 17px; border-color: #888888; }
-  .game-title { display: block; font-size: 20px; font-weight: bold; color: #ffffff; margin-bottom: 6px; }
+  .game-title { display: block; font-size: 22px; font-weight: bold; color: #ffffff; margin-bottom: 6px; }
   .game-meta { display: block; font-size: 16px; color: #cccccc; }
   .game-tag { display: inline-block; font-size: 15px; color: #F5C518; border: 1px solid #F5C518; border-radius: 8px; padding: 2px 8px; margin-top: 8px; }
   .game-note { display: block; font-size: 16px; color: #ffcc66; margin-top: 6px; }
-  /* Cover art (v2.0.3): a square-ish art box at the top of each
-     card, title below it. Until art is downloaded the box is the
-     gold-and-black placeholder with the game's first letter —
-     never a broken-image icon. */
+  /* Cover art (v2.0.3, restored v2.1.0): an art box at the top
+     of each card, title below it. Until art is downloaded the
+     box is the gold-and-black placeholder with the game's
+     first letter — never a broken-image icon. */
   .game-cover { display: block; width: 100%; height: 170px; background: #000000; border: 2px solid #F5C518; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
   .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
   .cover-letter { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 64px; font-weight: bold; color: #F5C518; }
@@ -131,13 +123,8 @@
       <button type="button" id="syncBtn">Sync now</button>
       <button type="button" id="accountBtn">Account</button>
     </div>
-    <div class="actions">
-      <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
-      <button type="button" id="rescanFolderBtn">Rescan folder</button>
-      <button type="button" id="lastReportBtn">Last game report</button>
-    </div>
-    <p class="note" id="romsFolderNote">Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
-    <p class="note">PlayStation 2 games play from files you add yourself: .iso, .chd, .cso, .isz, .elf, or a .cue with its disc file. Games for other systems are not shown in this version; they stay in your Drive library.</p>
+    <p class="note">Controls: hold the remote sideways, top to the left. The D-pad moves: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is A, channel down is B. Tap OK for Start and pause. Tap Back to roll. Hold Back and press OK for Y, channel up for L, channel down for R. Double tap channel down to hold run on or off. PlayStation: channel up is Cross, channel down is Circle, tap Back is Triangle, hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad. Quick save is 1, quick load is 2.</p>
+    <p class="note">The games included here are free homebrew and public-domain games, released free by their authors. No commercial games are included.</p>
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
@@ -214,20 +201,6 @@
     </div>
   </section>
 
-  <!-- Last game report (v2.0.4): the stored crash/failure
-       report as plain, copyable text. It stays stored until a
-       newer report replaces it or Justin dismisses it here.
-       v2.0.8: text only — the Read-it-aloud button is gone
-       along with every other spoken announcement. -->
-  <section id="reportScreen" hidden aria-label="Last game report">
-    <h2>Last game report</h2>
-    <p id="gameReportText" style="white-space: pre-wrap;"></p>
-    <div class="actions">
-      <button type="button" id="reportDismissBtn">Dismiss report</button>
-      <button type="button" id="reportBackBtn">Back to library</button>
-    </div>
-  </section>
-
   <!-- Player -->
   <section id="playerScreen" hidden aria-label="Game player">
     <div class="actions">
@@ -246,15 +219,19 @@
   // ---------- Data ----------
 
   // System id -> tab label + EmulatorJS core id.
-  // v2.0.0: Lynxos Retro is a PlayStation 2 player now. PS2 is the
-  // only system in the menus; every other system's games stay in
-  // the Drive library and are hidden by REMOVED_SYSTEMS below
-  // (same reversible pattern as the PS1/N64 removal in v1.5.1).
-  // The ps2 entry's core is null: PS2 never runs on the web
-  // player — playGame routes it to the native PS2 player.
   var SYSTEMS = [
     { id: 'all', label: 'All', core: null },
-    { id: 'ps2', label: 'PlayStation 2', core: null }
+    { id: 'nes', label: 'NES', core: 'nes' },
+    { id: 'snes', label: 'SNES', core: 'snes' },
+    { id: 'gb', label: 'Game Boy', core: 'gb' },
+    { id: 'gbc', label: 'Game Boy Color', core: 'gb' },
+    { id: 'gba', label: 'Game Boy Advance', core: 'gba' },
+    { id: 'segaMD', label: 'Genesis', core: 'segaMD' },
+    { id: 'segaMS', label: 'Master System', core: 'segaMS' },
+    { id: 'segaGG', label: 'Game Gear', core: 'segaGG' },
+    { id: 'atari2600', label: 'Atari 2600', core: 'atari2600' },
+    { id: 'nds', label: 'Nintendo DS', core: 'nds' },
+    { id: 'psx', label: 'PlayStation', core: 'psx' }
   ];
 
   function systemLabel(id) {
@@ -380,9 +357,6 @@
     if (system === 'psx') {
       return base + 'Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave.';
     }
-    if (system === 'ps2') {
-      return base + 'The D-pad is the left stick and the D-pad. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave.';
-    }
     if (system === 'n64') {
       return base + 'The D-pad is the control stick, channel up is A, channel down is B. Tap OK for Start. Tap Back for Z. Hold Back and press the D-pad for the C buttons, channel up for L, channel down for R. Hold Back alone for half a second to leave.';
     }
@@ -447,10 +421,9 @@
   // Called by the Android app when the native player reports how a
   // game ended: the onResume outcome (kind "failed", "stopped",
   // "hang", ...) and the delivery probe (kind "closed"). The reason
-  // reaches the library as one gold line of text. (Up to v2.0.7 it
-  // was also pushed into the live regions to be spoken; v2.0.8
-  // removed every spoken announcement — the text line and the
-  // stored report below are the whole delivery now.)
+  // reaches the library as one gold line, spoken aloud. v1.5.2
+  // removed the old handler, so until now the reason only ever
+  // showed as a short Toast the user could miss.
   window.handlePlayerOutcome = function (system, kind, reason) {
     var label = system ? systemLabel(system) : '';
     var sysPart = (label && label !== system) ? ' the ' + label + ' game' : ' the game';
@@ -464,33 +437,8 @@
     else text += ' Try it again.';
     var line = $('playerOutcomeLine');
     if (line) { line.textContent = text; line.hidden = false; }
-    // v2.0.4: keep the exact displayed text as the stored game
-    // report, so it survives as copyable text on the library
-    // screen (see renderStoredReport). Only report-worthy kinds
-    // are stored — a clean stop must never overwrite a real
-    // crash/failure report Justin has not copied yet.
-    if (kind === 'failed' || kind === 'closed' || kind === 'hang') {
-      try {
-        if (window.LynxosRetro && window.LynxosRetro.recordGameReport) {
-          window.LynxosRetro.recordGameReport(text);
-        }
-      } catch (e) {}
-    }
-  };
-
-  // Called by the Android app when the native player closes, to
-  // bring the library back BEFORE the outcome is delivered into
-  // it. This window global exists because the app used to call
-  // showScreen('library') by bare name — but showScreen lives
-  // inside this script's own scope and was never reachable from
-  // outside, so after a clean failure the library stayed hidden
-  // behind the player screen, the outcome line was set inside
-  // the hidden screen, and escaping with Back reloaded the page
-  // (wiping the line) before anything rendered the stored
-  // report. The delivery chain now calls this first.
-  window.__showLibrary = function () {
-    showScreen('library');
-    setPlayingBridge(false);
+    announce(text);
+    announceUrgent(text);
   };
 
   // ---------- D-pad grid navigation (library) ----------
@@ -605,70 +553,7 @@
     $('addScreen').hidden = name !== 'add';
     $('editScreen').hidden = name !== 'edit';
     $('accountScreen').hidden = name !== 'account';
-    $('reportScreen').hidden = name !== 'report';
     $('playerScreen').hidden = name !== 'player';
-    if (name === 'library') renderStoredReport();
-  }
-
-  // ---------- Last game report (v2.0.4) ----------
-  // The durable text copy of the last crash/failure report,
-  // stored natively (see LAST_REPORT_KEY in MainActivity). The
-  // v2.0.3 report could be spoken yet never reach this screen —
-  // its only route here was a one-shot delivery gated on a
-  // launch marker with a 10-minute life. Now the native side
-  // stores the text the moment a report is built, and this
-  // renders the store every time the library shows. The report
-  // stays until a newer one replaces it, Justin dismisses it on
-  // the report screen, or a game reaches the running state —
-  // the player itself clears the store then (v2.0.6), so a stale
-  // failure stops resurfacing after a successful play. Merely
-  // starting a game does not erase it: a launch that fails still
-  // leaves its report behind.
-
-  function storedReportText() {
-    try {
-      if (window.LynxosRetro && window.LynxosRetro.getLastGameReport) {
-        return window.LynxosRetro.getLastGameReport() || '';
-      }
-    } catch (e) {}
-    return '';
-  }
-
-  function renderStoredReport() {
-    var line = $('playerOutcomeLine');
-    if (!line) return;
-    // A live outcome set in this session is fresher than the
-    // store (the store holds the same text anyway — the outcome
-    // handler records it). Only fill an empty line.
-    if (line.textContent) return;
-    var text = storedReportText();
-    if (text) { line.textContent = text; line.hidden = false; }
-  }
-
-  function openGameReport() {
-    var text = storedReportText();
-    $('gameReportText').textContent = text || 'No game report yet. When a game closes or cannot start, its report will be kept here as text you can read and copy.';
-    showScreen('report');
-    // v2.0.8: opening the report no longer speaks it — the
-    // screen is text, and the Read-it-aloud button is gone.
-    if (!text) {
-      announce('No game report yet.');
-    }
-    var b = $('reportBackBtn');
-    if (b) b.focus();
-  }
-
-  function dismissGameReport() {
-    try {
-      if (window.LynxosRetro && window.LynxosRetro.clearLastGameReport) {
-        window.LynxosRetro.clearLastGameReport();
-      }
-    } catch (e) {}
-    var line = $('playerOutcomeLine');
-    if (line) { line.textContent = ''; line.hidden = true; }
-    $('gameReportText').textContent = 'No game report yet. When a game closes or cannot start, its report will be kept here as text you can read and copy.';
-    announce('Report dismissed.');
-    showScreen('library');
   }
 
   // ---------- Tabs + library ----------
@@ -762,8 +647,6 @@
     });
     [
       { label: 'Add a game', run: goAddGame },
-      { label: 'Pick ROMs folder', run: pickRomsFolder },
-      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } },
       { label: 'Sync now', run: doSync },
       { label: 'Account', run: goAccount }
     ].forEach(function (item) {
@@ -817,15 +700,14 @@
     // device (newest first), then the bundled games.
     return syncedGames.concat(localGames).concat(BUNDLED);
   }
-  // v1.5.1: Nintendo 64 and PlayStation were removed from the menu
-  // at Justin's request (Nov 27, 2026) — the native players never
-  // worked reliably on the TV. Their games stay in Drive and in
-  // library.json, hidden here, so they can come back.
-  // v2.0.0: the redo to a PS2-only app extends the same treatment
-  // to every other system (Justin's decision, Dec 13, 2026): all
-  // non-PS2 games stay in Drive and in library.json, hidden here,
-  // and the bundled homebrew games are filtered out with them.
-  var REMOVED_SYSTEMS = ['n64', 'psx', 'nes', 'snes', 'gb', 'gbc', 'gba', 'segaMD', 'segaMS', 'segaGG', 'atari2600', 'nds'];
+  // v1.5.1: Nintendo 64 was removed from the menu at Justin's
+  // request (Nov 27, 2026) — its native player never worked
+  // reliably on the TV. v2.1.0: PlayStation is back (the
+  // restore), and PlayStation 2 — the v2.0.x detour, shelved at
+  // Justin's call — is hidden in its place. Their games stay
+  // in Drive and in library.json, hidden here, so they can
+  // come back.
+  var REMOVED_SYSTEMS = ['n64', 'ps2'];
   function filteredGames() {
     var visible = allGames().filter(function (g) { return REMOVED_SYSTEMS.indexOf(g.system) === -1; });
     if (currentTab === 'all') return visible;
@@ -834,7 +716,6 @@
 
   function sourceTag(game) {
     if (game.source === 'synced') return 'Synced';
-    if (game.source === 'folder') return 'ROMs folder';
     if (game.source === 'local') return 'On this device';
     if (game.note) return 'Music tracker';
     return 'Included';
@@ -860,7 +741,7 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'game-card';
-      btn.setAttribute('aria-label', 'Play ' + game.title + ', ' + sourceTag(game));
+      btn.setAttribute('aria-label', 'Play ' + game.title + ', ' + systemLabel(game.system));
       btn.__game = game;
       var title = document.createElement('span');
       title.className = 'game-title';
@@ -880,15 +761,6 @@
         note.textContent = game.note;
         btn.appendChild(note);
       }
-      if (game.needsReAdd) {
-        // v2.0.4: our saved copy failed the disc-structure
-        // check twice — say exactly what is needed, on the card
-        // itself, instead of failing into the core again.
-        var reAdd = document.createElement('span');
-        reAdd.className = 'game-note';
-        reAdd.textContent = 'Our saved copy of this game does not match the disc. Please add the game again.';
-        btn.appendChild(reAdd);
-      }
       attachCover(btn, game);
       btn.addEventListener('click', function () { playGame(game); });
       li.appendChild(btn);
@@ -905,32 +777,39 @@
     });
   }
 
-  // ---------- Cover art (v2.0.3) ----------
-  // A separate feature from the player: each PS2 card gets an art
-  // box on top with the title below it. The game is identified by
-  // the serial on its disc (the native side reads SYSTEM.CNF out
-  // of the image); the cover comes from GameTDB by serial, else
-  // from libretro-thumbnails by title, else the card keeps its
+  // ---------- Cover art (v2.0.3, restored v2.1.0) ----------
+  // A separate feature from the player: each game card gets an
+  // art box on top with the title below it. The cover comes from
+  // libretro-thumbnails by title — one thumbnail repo per
+  // system (every repo name below verified against the
+  // libretro-thumbnails project) — else the card keeps its
   // gold-and-black placeholder. Downloads happen in the
-  // background through the native side, are cached on the device
-  // (filesDir/covers/), and are never announced per game — at
-  // most one summary line when some were fetched.
+  // background through the native side, are cached on the
+  // device (filesDir/covers/), and are never announced per
+  // game — at most one summary line when some were fetched.
+  // (The v2.0.x serial -> GameTDB step is NOT carried over:
+  // readPs2Serial was PS2-player machinery. Title-only lookup
+  // is what the other systems always used as their fallback.)
 
-  var coverSerials = {};
-  try { coverSerials = JSON.parse(localStorage.getItem('lr_cover_serials') || '{}') || {}; } catch (e) { coverSerials = {}; }
-  var coverSerialTried = {};
+  var COVER_REPOS = {
+    psx: 'Sony_-_PlayStation',
+    nes: 'Nintendo_-_Nintendo_Entertainment_System',
+    snes: 'Nintendo_-_Super_Nintendo_Entertainment_System',
+    gb: 'Nintendo_-_Game_Boy',
+    gbc: 'Nintendo_-_Game_Boy_Color',
+    gba: 'Nintendo_-_Game_Boy_Advance',
+    segaMD: 'Sega_-_Mega_Drive_-_Genesis',
+    segaMS: 'Sega_-_Master_System_-_Mark_III',
+    segaGG: 'Sega_-_Game_Gear',
+    atari2600: 'Atari_-_2600',
+    nds: 'Nintendo_-_Nintendo_DS'
+  };
   var coverRequested = {};
   var coverFailed = {};
   var coverFetchedCount = 0;
   var coverAnnounced = false;
   var coverAnnounceTimer = null;
 
-  function saveCoverSerials() {
-    try { localStorage.setItem('lr_cover_serials', JSON.stringify(coverSerials)); } catch (e) {}
-  }
-  function coverGameKey(game) {
-    return 'g:' + (game.id || game.title || '');
-  }
   // libretro-thumbnails naming: these characters become _.
   function libretroName(title) {
     return String(title || '').replace(/[&*\/:`<>?\\|"]/g, '_');
@@ -956,7 +835,7 @@
   // in when a downloaded cover exists.
   function attachCover(btn, game) {
     if (!coverBridge()) return;
-    if (!game || game.system !== 'ps2') return;
+    if (!game || !COVER_REPOS[game.system]) return;
     var span = document.createElement('span');
     span.className = 'game-cover';
     span.setAttribute('aria-hidden', 'true');
@@ -976,26 +855,12 @@
     if (!bridge) return;
     var game = btn.__game;
     var span = btn.__coverSpan;
-    if (!game || !span || game.system !== 'ps2') return;
+    if (!game || !span || !COVER_REPOS[game.system]) return;
     if (span.querySelector('img')) return;
-    var gk = coverGameKey(game);
-    var serial = coverSerials[gk] || '';
-    if (!serial && !coverSerialTried[gk]) {
-      coverSerialTried[gk] = true;
-      try { serial = bridge.readPs2Serial(game.title || '', game.fileName || '', game.docUri || '') || ''; } catch (e) { serial = ''; }
-      if (serial) { coverSerials[gk] = serial; saveCoverSerials(); }
-    }
-    var key = '';
-    var url = '';
-    if (serial && !coverFailed[serial]) {
-      key = serial;
-      url = 'https://art.gametdb.com/ps2/cover/US/' + serial + '.png';
-    } else {
-      var lname = libretroName(game.title);
-      key = 'title-' + lname;
-      if (coverFailed[key]) return;
-      url = 'https://raw.githubusercontent.com/libretro-thumbnails/Sony_-_PlayStation_2/master/Named_Boxarts/' + encodeURIComponent(lname + '.png');
-    }
+    var lname = libretroName(game.title);
+    var key = game.system + '-' + lname;
+    if (coverFailed[key]) return;
+    var url = 'https://raw.githubusercontent.com/libretro-thumbnails/' + COVER_REPOS[game.system] + '/master/Named_Boxarts/' + encodeURIComponent(lname + '.png');
     span.setAttribute('data-cover-key', key);
     var have = '';
     try { have = bridge.coverFileUrl(key) || ''; } catch (e) {}
@@ -1006,9 +871,6 @@
     }
   }
 
-  // Native download results land here: swap the art in, and if
-  // this key failed, mark it so updateCoverCard falls through to
-  // the next source (serial -> title -> placeholder).
   window.__coverResult = function (key, ok) {
     if (ok) {
       coverFetchedCount++;
@@ -1068,169 +930,6 @@
     });
   }
 
-  // ---------- ROMs folder (v2.0.1) ----------
-  // Pick ONE folder once; the app scans it and lists every PS2
-  // game in it; tapping a game plays it in place — the Lemuroid
-  // model. Folder games live in localGames with source 'folder'
-  // and a docUri (plus support docUris for a .cue's disc file).
-  // The native side owns the picker, the scan and the direct
-  // launch; this side owns the library list and the talking.
-
-  var folderScanLoud = false;
-  var directPlayGame = null;
-
-  function updateRomsFolderNote(name) {
-    var el = $('romsFolderNote');
-    if (!el) return;
-    var folderName = name || '';
-    if (!folderName) {
-      try {
-        if (window.LynxosRetro && window.LynxosRetro.romsFolderName) folderName = window.LynxosRetro.romsFolderName() || '';
-      } catch (e) {}
-    }
-    el.textContent = folderName
-      ? 'Your ROMs folder is "' + folderName + '". Games in it are added automatically and play right where they sit. Rescan after adding new games to the folder.'
-      : 'Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.';
-  }
-
-  function pickRomsFolder() {
-    if (!window.LynxosRetro || !window.LynxosRetro.pickRomsFolder) {
-      announce('Picking a folder is not available in this version.');
-      return;
-    }
-    announce('Pick the folder where your PlayStation 2 games are.');
-    try {
-      window.LynxosRetro.pickRomsFolder();
-    } catch (e) {
-      announce('The folder picker could not be opened.');
-    }
-  }
-
-  // Called by the app when the folder picker closes.
-  window.__romsFolderPickResult = function (ok) {
-    if (!ok) {
-      announce('No folder was picked.');
-      return;
-    }
-    announce('ROMs folder saved. Scanning it now.');
-    updateRomsFolderNote('');
-    scanRomsFolder(true);
-  };
-
-  function scanRomsFolder(loud) {
-    var b = window.LynxosRetro;
-    if (!b || !b.scanRomsFolder || !b.romsFolderUri) return;
-    var have = '';
-    try { have = b.romsFolderUri() || ''; } catch (e) {}
-    if (!have) {
-      if (loud) announce('No ROMs folder picked yet. Use Pick ROMs folder first.');
-      return;
-    }
-    folderScanLoud = !!loud;
-    if (loud) announce('Scanning your ROMs folder.');
-    try {
-      b.scanRomsFolder();
-    } catch (e) {
-      folderScanLoud = false;
-    }
-  }
-
-  // Called by the app with the scan result JSON. The folder's
-  // games replace the previous folder games wholesale (a game
-  // removed from the folder leaves the library; a title Justin
-  // edited is kept, matched by document).
-  window.__romsScanResult = function (jsonStr) {
-    var res = null;
-    try { res = JSON.parse(jsonStr); } catch (e) {}
-    if (!res || !res.ok) {
-      if (folderScanLoud && res && res.error) announce(res.error);
-      folderScanLoud = false;
-      return;
-    }
-    var oldTitles = {};
-    localGames.forEach(function (g) {
-      if (g.source === 'folder') oldTitles[g.docUri] = g.title;
-    });
-    var kept = localGames.filter(function (g) { return g.source !== 'folder'; });
-    var added = 0;
-    var fresh = [];
-    (res.games || []).forEach(function (g) {
-      var isNew = !oldTitles.hasOwnProperty(g.docUri);
-      if (isNew) added++;
-      fresh.push({
-        id: 'folder-' + g.docUri,
-        title: isNew ? g.title : oldTitles[g.docUri],
-        system: 'ps2', core: systemCore('ps2'), author: 'You',
-        source: 'folder', docUri: g.docUri, fileName: g.name,
-        // v2.0.4: his file's true size, from the folder scan —
-        // the witness our saved copies are checked against.
-        size: (g.size && g.size > 0) ? g.size : 0,
-        support: g.support || [],
-        addedAt: new Date().toISOString()
-      });
-    });
-    localGames = fresh.concat(kept);
-    saveLocalGames();
-    renderList();
-    updateRomsFolderNote(res.folderName || '');
-    if (folderScanLoud) {
-      announce('Found ' + fresh.length + (fresh.length === 1 ? ' game' : ' games') +
-        ' in your ROMs folder' + (added > 0 ? ', ' + added + ' new.' : '.'));
-    }
-    folderScanLoud = false;
-  };
-
-  // Called by the app when a direct (in-place) launch resolves.
-  // Success needs nothing — the player is in front, and its own
-  // outcome reporting takes over from there. Failure puts the
-  // library back with the real reason, spoken both ways.
-  window.__directPlayResult = function (ok, reason) {
-    var game = directPlayGame;
-    directPlayGame = null;
-    if (ok || !game) return;
-    setPlayingBridge(false);
-    var text = 'Could not start ' + game.title + '. ' + (reason || '');
-    $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
-    // v2.0.5: a folder play that failed on EVERY route is a failed
-    // play like any other — its reason belongs in the copyable
-    // outcome line and the stored report too, not only in speech.
-    var line = $('playerOutcomeLine');
-    if (line) { line.textContent = text; line.hidden = false; }
-    try {
-      if (window.LynxosRetro && window.LynxosRetro.recordGameReport) {
-        window.LynxosRetro.recordGameReport(text);
-      }
-    } catch (e) {}
-    showScreen('library');
-  };
-
-  function playFolderGameDirect(game) {
-    showScreen('player');
-    setPlayingBridge(true);
-    $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-    // v2.0.8: no spoken launch announcement and no control
-    // summary — the how-to directions are gone and the player
-    // makes no announcements; the status text above is all.
-    directPlayGame = game;
-    var support = (game.support || []).map(function (s) {
-      return { name: s.name, docUri: s.docUri };
-    });
-    var r = null;
-    try {
-      // v2.0.4: the recorded size goes along, so the native side
-      // can check its saved route-C copy against his file's true
-      // size before trusting it.
-      r = window.LynxosRetro.playFolderGame(game.title, game.docUri, JSON.stringify(support), (game.size && game.size > 0) ? game.size : 0);
-    } catch (e) {}
-    if (r !== 'ok') {
-      directPlayGame = null;
-      setPlayingBridge(false);
-      var text = 'Could not start ' + game.title + '.';
-      $('nowPlaying').textContent = text;
-      showScreen('library');
-    }
-  }
-
   // ---------- Player ----------
 
   function playGame(game) {
@@ -1238,53 +937,14 @@
     // "Could not start" never survives a later good play (v1.6.1).
     var outcomeLine = $('playerOutcomeLine');
     if (outcomeLine) { outcomeLine.textContent = ''; outcomeLine.hidden = true; }
-    // PlayStation 2, PlayStation and the 2D systems run on the
-    // native player (real ARM code, not the browser): export the
-    // game file to the app and hand it over. PS2 goes to its own
-    // player Activity (MainActivity branches on the system).
-    // Nintendo DS stays on the web player below.
-    if (game.system === 'ps2' || game.system === 'psx' || isNative2D(game.system)) {
-      // Play in place (v2.0.1): a ROMs-folder game starts from
-      // its real file — no export, no download, no copy. Same for
-      // a game added on this device when the app kept a copy of
-      // the picked file. Drive games keep the export flow below
-      // (theirs really is a download the first time).
-      if (game.system === 'ps2' && game.source === 'folder' &&
-          window.LynxosRetro && window.LynxosRetro.playFolderGame) {
-        playFolderGameDirect(game);
-        return;
-      }
-      var badcopyNote = false;
-      if (game.system === 'ps2' && game.source === 'local' && game.idbKey &&
-          window.LynxosRetro && window.LynxosRetro.playLocalFile) {
-        var directLocal = null;
-        try {
-          directLocal = window.LynxosRetro.playLocalFile(game.title, game.fileName || '', (game.size && game.size > 0) ? game.size : 0);
-        } catch (e) {}
-        if (directLocal === 'ok') {
-          showScreen('player');
-          setPlayingBridge(true);
-          $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-          return;
-        }
-        // v2.0.4: 'badcopy' — the keeper copy our app made did
-        // not match his file's recorded size, so the native side
-        // deleted it. Fall through: the normal flow below
-        // re-copies his file from the device store before
-        // playing. His file itself is never in question.
-        // v2.0.8: the note is text now, not speech — it rides
-        // the player screen's status line set just below.
-        if (directLocal === 'badcopy') {
-          badcopyNote = true;
-        }
-      }
+    // PlayStation and the 2D systems run on the native player (real
+    // ARM code, not the browser): export the game file to the app
+    // and hand it over. Nintendo DS stays on the web player below.
+    if (game.system === 'psx' || isNative2D(game.system)) {
       showScreen('player');
       setPlayingBridge(true);
-      // v2.0.8: no spoken launch announcement, no control
-      // summary (the how-to directions are removed).
-      $('nowPlaying').textContent = badcopyNote ?
-        'The copy our app kept of ' + game.title + ' was damaged, so a fresh copy is being made.' :
-        'Loading ' + game.title + '…';
+      $('nowPlaying').textContent = 'Loading ' + game.title + '…';
+      announce('Loading ' + game.title + ' on the native player. ' + controlSummary(game.system));
       // Extract-once cache: a finished export lives in the app's
       // files, so a game that already played starts straight from
       // the saved copy — no download, no extract, no re-send. Any
@@ -1293,61 +953,8 @@
         if (window.LynxosRetro && window.LynxosRetro.nativeCachedMainFile &&
             window.LynxosRetro.nativeLaunchCached) {
           var cached = window.LynxosRetro.nativeCachedMainFile(game.title, game.system);
-          if (cached && game.system === 'ps2') {
-            // v2.0.4: before trusting the saved copy, check it
-            // against an independent witness — the cache's own
-            // record is written from the copy itself, so it can
-            // ratify a damaged copy. With a recorded size (from
-            // add time, or learned since), the copy must match
-            // it exactly. Without one (entries added before
-            // sizes were recorded), check the copy against the
-            // disc image's own structure once and learn the size
-            // from it. A mismatch deletes OUR copy and falls
-            // through to a fresh export — his original file is
-            // never touched and never in question.
-            var copyDamaged = false;
-            if (game.size && game.size > 0 && window.LynxosRetro.nativeCachedSize) {
-              var cs = -1;
-              try { cs = window.LynxosRetro.nativeCachedSize(game.title, game.system); } catch (e) { cs = -1; }
-              if (cs >= 0 && cs !== game.size) copyDamaged = true;
-            } else if (!(game.size > 0) && window.LynxosRetro.nativeCheckCachedDisc) {
-              var chk = '';
-              try { chk = window.LynxosRetro.nativeCheckCachedDisc(game.title, game.system) || ''; } catch (e) { chk = ''; }
-              if (chk.indexOf('ok:') === 0) {
-                var learned = parseInt(chk.substring(3), 10);
-                if (learned > 0) {
-                  game.size = learned;
-                  game.copyFailedOnce = false;
-                  persistGameSize(game);
-                }
-              } else if (chk.indexOf('bad:') === 0) {
-                copyDamaged = true;
-              }
-            }
-            if (copyDamaged) {
-              try { if (window.LynxosRetro.nativeDeleteCache) window.LynxosRetro.nativeDeleteCache(game.title, game.system); } catch (e) {}
-              if (game.copyFailedOnce) {
-                // A fresh copy of the same game already failed
-                // this same check once — stop looping exports
-                // and say plainly what is needed instead.
-                game.needsReAdd = true;
-                if (game.source === 'local' || game.source === 'folder') saveLocalGames();
-                setPlayingBridge(false);
-                $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
-                showScreen('library');
-                window.handlePlayerOutcome('ps2', 'failed', 'The copy our app saved of ' + game.title + ' does not match the disc, and a fresh copy came out the same way. Please add the game again so the app can copy it properly.');
-                return;
-              }
-              game.copyFailedOnce = true;
-              if (game.source === 'local' || game.source === 'folder') saveLocalGames();
-              // v2.0.8: text on the status line, not speech.
-              $('nowPlaying').textContent = 'The saved copy our app made of ' + game.title + ' was damaged, so it was removed. Making a fresh copy now.';
-              cached = '';
-            }
-          }
           if (cached) {
-            // v2.0.8: text on the status line, not speech.
-            $('nowPlaying').textContent = 'Starting ' + game.title + ' from the saved copy.';
+            announce('Starting ' + game.title + ' from the saved copy.');
             var launched = window.LynxosRetro.nativeLaunchCached(game.title, game.system, '');
             if (launched === 'ok') return;
           }
@@ -1357,12 +964,15 @@
         // The native player Activity is now in front.
       }).catch(function (err) {
         setPlayingBridge(false);
-        // Same failure pattern as the download path: visible text
-        // on the status line, then back to the library instead of
-        // sitting on the blank player screen. (v2.0.8: no spoken
-        // copy of the failure anymore — text only.)
+        // Same failure pattern as the download path: visible text,
+        // spoken through BOTH live regions (the assertive one is
+        // read right away — the polite one alone was missed), then
+        // back to the library instead of sitting on the blank
+        // player screen.
         var text = 'Could not start ' + game.title + '. ' + (err && err.message ? err.message : '');
         $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
+        announce(text);
+        announceUrgent(text);
         try { if (window.LynxosRetro && window.LynxosRetro.nativeCancel) window.LynxosRetro.nativeCancel(); } catch (e) {}
         showScreen('library');
       });
@@ -2264,43 +1874,6 @@
   // file still has to be sent (a rewritten .cue), and null when it
   // was already streamed during extraction.
   function pickNativeFiles(system, catalog) {
-    if (system === 'ps2') {
-      // PlayStation 2 (v2.0.0): the Play! core takes .iso, .chd,
-      // .cso, .cue, .elf, .isz — never a standalone .bin (the core
-      // decides bootability by extension, and .bin is not in its
-      // list). A .cue + its disc file works exactly like PS1
-      // below: the cue is held back, its FILE lines are rewritten
-      // to the real basenames, and the disc file rides along as
-      // support.
-      var ps2Cues = filesWithExt(catalog, ['cue']);
-      for (var ci = 0; ci < ps2Cues.length; ci++) {
-        var ps2CueName = ps2Cues[ci];
-        if (!catalog[ps2CueName].bytes) continue;
-        var ps2CueText = bytesToLatin1(catalog[ps2CueName].bytes);
-        var ps2Refs = cueReferencedFiles(ps2CueText);
-        var ps2Support = [];
-        var ps2RefToEntry = {};
-        ps2Refs.forEach(function (ref) {
-          var want = baseNameOf(ref).toLowerCase();
-          Object.keys(catalog).forEach(function (name) {
-            if (baseNameOf(name).toLowerCase() === want && ps2Support.indexOf(name) < 0) {
-              ps2Support.push(name);
-              if (!ps2RefToEntry[want]) ps2RefToEntry[want] = baseNameOf(name);
-            }
-          });
-        });
-        if (ps2Support.length > 0) {
-          return {
-            main: ps2CueName,
-            mainBytes: latin1ToBytes(rewriteCueToBasenames(ps2CueText, ps2RefToEntry)),
-            support: ps2Support
-          };
-        }
-      }
-      var ps2Single = firstFileWithExt(catalog, ['iso', 'chd', 'cso', 'isz', 'elf']);
-      if (ps2Single) return { main: ps2Single, mainBytes: null, support: [] };
-      return null;
-    }
     if (system === 'psx') {
       var cues = filesWithExt(catalog, ['cue']);
       for (var i = 0; i < cues.length; i++) {
@@ -2361,30 +1934,6 @@
   // the player when the last chunk lands. N64 always uses Parallel
   // (Mupen dropped in v1.4.13). An archived game (.7z/.zip/.rar)
   // is unpacked first and sent as its disc files instead.
-  // v2.0.4: persist a size learned after the add (from the
-  // disc structure check, or from a first download's true size)
-  // back into the game's library entry, wherever that entry
-  // lives — the local list for on-device and folder games, the
-  // Drive library record for synced games.
-  function persistGameSize(game) {
-    if (!game || !(game.size > 0)) return;
-    try {
-      if (game.source === 'local' || game.source === 'folder') { saveLocalGames(); return; }
-      if (game.source === 'synced') {
-        var recId = String(game.id).replace(/^drive-/, '');
-        for (var i = 0; i < driveLibrary.length; i++) {
-          if (driveLibrary[i].id === recId) {
-            if (driveLibrary[i].size !== game.size) {
-              driveLibrary[i].size = game.size;
-              writeDriveLibrary().catch(function () {});
-            }
-            return;
-          }
-        }
-      }
-    } catch (e) {}
-  }
-
   function exportGameForNative(game) {
     if (!window.LynxosRetro || !window.LynxosRetro.nativeBegin) {
       return Promise.reject(new Error('This version cannot start the native player.'));
@@ -2393,10 +1942,6 @@
       $('nowPlaying').textContent = 'Downloading ' + game.title + ', ' + percent + ' percent.';
     }).then(function (blob) {
       if (!blob) throw new Error('Could not load ' + game.title + '.');
-      // v2.0.4: an entry with no recorded size learns it from
-      // the file itself on first play, so later plays of our
-      // saved copy can be checked against it.
-      if (!(game.size > 0) && blob.size > 0) { game.size = blob.size; persistGameSize(game); }
       return readBlobHead(blob).then(function (head) {
         var type = archiveTypeOf(head);
         if (!type) return exportSingleFileForNative(game, blob);
@@ -2768,7 +2313,7 @@
   function updateSyncStatus() {
     var el = $('syncStatus');
     if (!syncConfigured) {
-      el.textContent = 'Cloud sync is not set up yet — games you add on this device still work offline.';
+      el.textContent = 'Cloud sync is not set up yet — the games included in the app work offline.';
     } else if (currentUser) {
       el.textContent = 'Signed in with Google as ' + currentUser.email + ' — your library syncs through Google Drive.';
     } else {
@@ -2787,7 +2332,7 @@
   function updateAccountStatus(msg, kind) {
     var el = $('accountStatus');
     if (msg) setStatus(el, msg, kind);
-    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. Games on this device still work offline.', '');
+    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. The app works offline with the games included.', '');
     else if (currentUser) setStatus(el, 'Signed in with Google as ' + currentUser.email + '.', 'ok');
     else setStatus(el, 'Not signed in.', '');
   }
@@ -3029,9 +2574,6 @@
       source: 'synced',
       romUrl: rec.source === 'url' ? rec.romUrl : null,
       storagePath: rec.source === 'upload' ? rec.fileId : null,
-      // v2.0.4: the add-time size recorded in the library
-      // record (0 when the record predates size recording).
-      size: rec.size || 0,
       // v1.4.16: the unpacked files the tablet synced for the TV
       // ({ name, size, fileId } per file) and the play file's name.
       // Null when the tablet has not prepared this game yet.
@@ -3775,10 +3317,8 @@
     var status = $('addStatus');
     // PlayStation tip, hint only: .chd files load faster and use less
     // of the TV's memory. Any format still works — this never blocks.
-    // v2.0.0: the same tip applies to PlayStation 2 (the Play! core
-    // reads .chd too), so it shows for ps2 as well as psx.
     var chdHint = $('addChdHint');
-    var showChdHint = (system === 'psx' || system === 'ps2') && !!file && !/\.chd$/i.test(file.name);
+    var showChdHint = system === 'psx' && !!file && !/\.chd$/i.test(file.name);
     if (chdHint) {
       chdHint.hidden = !showChdHint;
       if (showChdHint) {
@@ -3808,11 +3348,7 @@
       announce('Uploading ' + title + ', 0 percent.');
       var rec = {
         title: title, system: system, core: core,
-        source: 'upload', fileId: null, romUrl: null,
-        // v2.0.4: his file's true size at add time, kept in the
-        // Drive library record — the witness our saved copies
-        // are checked against on every device.
-        size: file.size || 0
+        source: 'upload', fileId: null, romUrl: null
       };
       uploadWithProgress(fileName, file, title, function (percent) {
         setAddProgress(percent, title);
@@ -3842,9 +3378,6 @@
         localGames.unshift({
           id: id, title: title, system: system, core: core, author: 'You',
           source: 'local', idbKey: id, fileName: file.name,
-          // v2.0.4: his file's true size at add time — the
-          // witness our keeper/cache copies are checked against.
-          size: file.size || 0,
           addedAt: new Date().toISOString()
         });
         saveLocalGames();
@@ -3917,7 +3450,7 @@
     // v1.4.13: N64 always uses Parallel now (Mupen dropped) — the
     // stored per-game core resolves to Parallel, never Mupen.
     if (system === 'n64') core = 'parallel_n64';
-    if (game.source === 'local' || game.source === 'folder') {
+    if (game.source === 'local') {
       var found = null;
       for (var i = 0; i < localGames.length; i++) {
         if (localGames[i].id === game.id) { found = localGames[i]; break; }
@@ -3996,8 +3529,7 @@
     }
     deleteArmed = false;
     $('editDeleteBtn').textContent = 'Delete game';
-    if (game.source === 'local' || game.source === 'folder') {
-      var wasFolder = game.source === 'folder';
+    if (game.source === 'local') {
       localGames = localGames.filter(function (g) { return g.id !== game.id; });
       var done = Promise.resolve();
       if (game.idbKey) done = idbDelete(game.idbKey).catch(function () {});
@@ -4007,12 +3539,7 @@
       done.then(function () {
         saveLocalGames();
         renderList();
-        // A folder game's file is NOT deleted — only its library
-        // entry goes, and a rescan brings it back. Say so, so the
-        // reappearance is not a surprise.
-        announce(wasFolder
-          ? 'Removed ' + game.title + ' from the library. The file is still in your ROMs folder, so a rescan will add it back.'
-          : 'Deleted ' + game.title + '.');
+        announce('Deleted ' + game.title + '.');
         showScreen('library');
       });
       return;
@@ -4099,15 +3626,6 @@
     });
     buildTabs();
     renderList();
-    // v2.0.5: render the stored game report on EVERY page load.
-    // A reload is exactly how the library comes back after some
-    // failures (the Back-key escape reloads the page), and until
-    // now init() never rendered the store — the report text only
-    // appeared if showScreen('library') happened to run later.
-    // The store itself is now also written natively the moment a
-    // game fails, so this render has something to show even when
-    // the live delivery was lost.
-    renderStoredReport();
     initDrive();
     updateSyncStatus();
     updateAccountStatus();
@@ -4126,26 +3644,13 @@
     $('driveSignOutBtn').addEventListener('click', signOutDrive);
     $('driveCancelBtn').addEventListener('click', cancelDriveSignIn);
     $('syncBtn').addEventListener('click', doSync);
-    $('romsFolderBtn').addEventListener('click', pickRomsFolder);
-    $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
-    // Last game report (v2.0.4): show the stored report on
-    // demand; dismiss clears it for good. (v2.0.8: the Read it
-    // aloud button and its handler are removed — text only.)
-    $('lastReportBtn').addEventListener('click', openGameReport);
-    $('reportDismissBtn').addEventListener('click', dismissGameReport);
-    $('reportBackBtn').addEventListener('click', function () { showScreen('library'); });
     $('backBtn').addEventListener('click', function () { location.reload(); });
-    updateRomsFolderNote('');
-    // A folder picked in an earlier session rescans itself on
-    // start, quietly, so games added to the folder since the last
-    // launch appear on their own.
-    scanRomsFolder(false);
 
     // Signed in before (tokens saved on this device)? Pick the session
     // back up, sync the library, and move any old-cloud games over.
     refreshSession();
 
-    announce('Lynxos Retro. PlayStation 2 games.');
+    announce('Lynxos Retro. ' + BUNDLED.length + ' games included.');
   }
 
   if (document.readyState === 'loading') {
