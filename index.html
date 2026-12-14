@@ -23,11 +23,23 @@
   [role="tablist"] { display: flex; flex-wrap: wrap; gap: 4px; margin: 8px 0 16px 0; }
   [role="tab"] { font-size: 18px; min-height: 52px; }
   [role="tab"][aria-selected="true"] { background: #F5C518; color: #000000; font-weight: bold; }
-  #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-  .game-card { display: block; width: 100%; text-align: left; background: #141414; border: 2px solid #555555; border-radius: 12px; padding: 16px; margin: 0; min-height: 110px; }
+  /* Card grid (v2.0.4): games sit SIDE BY SIDE — two cards
+     across on a phone in portrait, more across as the screen
+     widens, four-plus on TV (the body.tv rule below). The list
+     was already a grid, but its 280px minimum track forced a
+     single stacked column at phone widths. Each grid cell is
+     one <li> holding the card and its Options button, so the
+     DOM order — and with it the TalkBack and D-pad focus
+     order — runs left to right, top to bottom, unchanged. */
+  #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  #gameList li { display: flex; flex-direction: column; }
+  @media (min-width: 720px) {
+    #gameList { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+  }
+  .game-card { display: block; width: 100%; flex: 1 1 auto; text-align: left; background: #141414; border: 2px solid #555555; border-radius: 12px; padding: 12px; margin: 0; min-height: 110px; }
   .game-card:focus { border-color: #F5C518; outline: 3px solid #F5C518; outline-offset: 2px; }
   .game-options { display: block; width: 100%; margin: 8px 0 0 0; min-height: 48px; font-size: 17px; border-color: #888888; }
-  .game-title { display: block; font-size: 22px; font-weight: bold; color: #ffffff; margin-bottom: 6px; }
+  .game-title { display: block; font-size: 20px; font-weight: bold; color: #ffffff; margin-bottom: 6px; }
   .game-meta { display: block; font-size: 16px; color: #cccccc; }
   .game-tag { display: inline-block; font-size: 15px; color: #F5C518; border: 1px solid #F5C518; border-radius: 8px; padding: 2px 8px; margin-top: 8px; }
   .game-note { display: block; font-size: 16px; color: #ffcc66; margin-top: 6px; }
@@ -35,7 +47,7 @@
      card, title below it. Until art is downloaded the box is the
      gold-and-black placeholder with the game's first letter —
      never a broken-image icon. */
-  .game-cover { display: block; width: 100%; height: 190px; background: #000000; border: 2px solid #F5C518; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
+  .game-cover { display: block; width: 100%; height: 170px; background: #000000; border: 2px solid #F5C518; border-radius: 8px; margin-bottom: 10px; overflow: hidden; }
   .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
   .cover-letter { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 64px; font-weight: bold; color: #F5C518; }
   .actions { margin: 20px 0; }
@@ -122,6 +134,7 @@
     <div class="actions">
       <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
       <button type="button" id="rescanFolderBtn">Rescan folder</button>
+      <button type="button" id="lastReportBtn">Last game report</button>
     </div>
     <p class="note" id="romsFolderNote">Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
     <p class="note">Controls: hold the remote sideways, top to the left. The D-pad is the left stick and the D-pad: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad.</p>
@@ -199,6 +212,20 @@
       <div class="actions">
         <button type="button" id="driveCancelBtn">Cancel sign-in</button>
       </div>
+    </div>
+  </section>
+
+  <!-- Last game report (v2.0.4): the stored crash/failure
+       report as plain, copyable text. It stays stored until a
+       newer report replaces it or Justin dismisses it here —
+       never speech-only again. -->
+  <section id="reportScreen" hidden aria-label="Last game report">
+    <h2>Last game report</h2>
+    <p id="gameReportText" style="white-space: pre-wrap;"></p>
+    <div class="actions">
+      <button type="button" id="reportSpeakBtn">Read it aloud</button>
+      <button type="button" id="reportDismissBtn">Dismiss report</button>
+      <button type="button" id="reportBackBtn">Back to library</button>
     </div>
   </section>
 
@@ -439,6 +466,18 @@
     if (line) { line.textContent = text; line.hidden = false; }
     announce(text);
     announceUrgent(text);
+    // v2.0.4: keep the exact displayed text as the stored game
+    // report, so it survives as copyable text on the library
+    // screen (see renderStoredReport). Only report-worthy kinds
+    // are stored — a clean stop must never overwrite a real
+    // crash/failure report Justin has not copied yet.
+    if (kind === 'failed' || kind === 'closed' || kind === 'hang') {
+      try {
+        if (window.LynxosRetro && window.LynxosRetro.recordGameReport) {
+          window.LynxosRetro.recordGameReport(text);
+        }
+      } catch (e) {}
+    }
   };
 
   // ---------- D-pad grid navigation (library) ----------
@@ -553,7 +592,68 @@
     $('addScreen').hidden = name !== 'add';
     $('editScreen').hidden = name !== 'edit';
     $('accountScreen').hidden = name !== 'account';
+    $('reportScreen').hidden = name !== 'report';
     $('playerScreen').hidden = name !== 'player';
+    if (name === 'library') renderStoredReport();
+  }
+
+  // ---------- Last game report (v2.0.4) ----------
+  // The durable text copy of the last crash/failure report,
+  // stored natively (see LAST_REPORT_KEY in MainActivity). The
+  // v2.0.3 report could be spoken yet never reach this screen —
+  // its only route here was a one-shot delivery gated on a
+  // launch marker with a 10-minute life. Now the native side
+  // stores the text the moment a report is built, and this
+  // renders the store every time the library shows. The report
+  // stays until a newer one replaces it or Justin dismisses it
+  // on the report screen — starting a game no longer erases it
+  // unread.
+
+  function storedReportText() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.getLastGameReport) {
+        return window.LynxosRetro.getLastGameReport() || '';
+      }
+    } catch (e) {}
+    return '';
+  }
+
+  function renderStoredReport() {
+    var line = $('playerOutcomeLine');
+    if (!line) return;
+    // A live outcome set in this session is fresher than the
+    // store (the store holds the same text anyway — the outcome
+    // handler records it). Only fill an empty line.
+    if (line.textContent) return;
+    var text = storedReportText();
+    if (text) { line.textContent = text; line.hidden = false; }
+  }
+
+  function openGameReport() {
+    var text = storedReportText();
+    $('gameReportText').textContent = text || 'No game report yet. When a game closes or cannot start, its report will be kept here as text you can read and copy.';
+    showScreen('report');
+    if (text) {
+      announce(text);
+      announceUrgent(text);
+    } else {
+      announce('No game report yet.');
+    }
+    var b = $('reportBackBtn');
+    if (b) b.focus();
+  }
+
+  function dismissGameReport() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastGameReport) {
+        window.LynxosRetro.clearLastGameReport();
+      }
+    } catch (e) {}
+    var line = $('playerOutcomeLine');
+    if (line) { line.textContent = ''; line.hidden = true; }
+    $('gameReportText').textContent = 'No game report yet. When a game closes or cannot start, its report will be kept here as text you can read and copy.';
+    announce('Report dismissed.');
+    showScreen('library');
   }
 
   // ---------- Tabs + library ----------
@@ -764,6 +864,15 @@
         note.className = 'game-note';
         note.textContent = game.note;
         btn.appendChild(note);
+      }
+      if (game.needsReAdd) {
+        // v2.0.4: our saved copy failed the disc-structure
+        // check twice — say exactly what is needed, on the card
+        // itself, instead of failing into the core again.
+        var reAdd = document.createElement('span');
+        reAdd.className = 'game-note';
+        reAdd.textContent = 'Our saved copy of this game does not match the disc. Please add the game again.';
+        btn.appendChild(reAdd);
       }
       attachCover(btn, game);
       btn.addEventListener('click', function () { playGame(game); });
@@ -1038,6 +1147,9 @@
         title: isNew ? g.title : oldTitles[g.docUri],
         system: 'ps2', core: systemCore('ps2'), author: 'You',
         source: 'folder', docUri: g.docUri, fileName: g.name,
+        // v2.0.4: his file's true size, from the folder scan —
+        // the witness our saved copies are checked against.
+        size: (g.size && g.size > 0) ? g.size : 0,
         support: g.support || [],
         addedAt: new Date().toISOString()
       });
@@ -1080,7 +1192,10 @@
     });
     var r = null;
     try {
-      r = window.LynxosRetro.playFolderGame(game.title, game.docUri, JSON.stringify(support));
+      // v2.0.4: the recorded size goes along, so the native side
+      // can check its saved route-C copy against his file's true
+      // size before trusting it.
+      r = window.LynxosRetro.playFolderGame(game.title, game.docUri, JSON.stringify(support), (game.size && game.size > 0) ? game.size : 0);
     } catch (e) {}
     if (r !== 'ok') {
       directPlayGame = null;
@@ -1120,7 +1235,7 @@
           window.LynxosRetro && window.LynxosRetro.playLocalFile) {
         var directLocal = null;
         try {
-          directLocal = window.LynxosRetro.playLocalFile(game.title, game.fileName || '');
+          directLocal = window.LynxosRetro.playLocalFile(game.title, game.fileName || '', (game.size && game.size > 0) ? game.size : 0);
         } catch (e) {}
         if (directLocal === 'ok') {
           showScreen('player');
@@ -1128,6 +1243,14 @@
           $('nowPlaying').textContent = 'Loading ' + game.title + '…';
           announce('Loading ' + game.title + '. ' + controlSummary('ps2'));
           return;
+        }
+        // v2.0.4: 'badcopy' — the keeper copy our app made did
+        // not match his file's recorded size, so the native side
+        // deleted it. Fall through: the normal flow below
+        // re-copies his file from the device store before
+        // playing. His file itself is never in question.
+        if (directLocal === 'badcopy') {
+          announce('The copy our app kept of ' + game.title + ' was damaged, so a fresh copy is being made.');
         }
       }
       showScreen('player');
@@ -1142,6 +1265,57 @@
         if (window.LynxosRetro && window.LynxosRetro.nativeCachedMainFile &&
             window.LynxosRetro.nativeLaunchCached) {
           var cached = window.LynxosRetro.nativeCachedMainFile(game.title, game.system);
+          if (cached && game.system === 'ps2') {
+            // v2.0.4: before trusting the saved copy, check it
+            // against an independent witness — the cache's own
+            // record is written from the copy itself, so it can
+            // ratify a damaged copy. With a recorded size (from
+            // add time, or learned since), the copy must match
+            // it exactly. Without one (entries added before
+            // sizes were recorded), check the copy against the
+            // disc image's own structure once and learn the size
+            // from it. A mismatch deletes OUR copy and falls
+            // through to a fresh export — his original file is
+            // never touched and never in question.
+            var copyDamaged = false;
+            if (game.size && game.size > 0 && window.LynxosRetro.nativeCachedSize) {
+              var cs = -1;
+              try { cs = window.LynxosRetro.nativeCachedSize(game.title, game.system); } catch (e) { cs = -1; }
+              if (cs >= 0 && cs !== game.size) copyDamaged = true;
+            } else if (!(game.size > 0) && window.LynxosRetro.nativeCheckCachedDisc) {
+              var chk = '';
+              try { chk = window.LynxosRetro.nativeCheckCachedDisc(game.title, game.system) || ''; } catch (e) { chk = ''; }
+              if (chk.indexOf('ok:') === 0) {
+                var learned = parseInt(chk.substring(3), 10);
+                if (learned > 0) {
+                  game.size = learned;
+                  game.copyFailedOnce = false;
+                  persistGameSize(game);
+                }
+              } else if (chk.indexOf('bad:') === 0) {
+                copyDamaged = true;
+              }
+            }
+            if (copyDamaged) {
+              try { if (window.LynxosRetro.nativeDeleteCache) window.LynxosRetro.nativeDeleteCache(game.title, game.system); } catch (e) {}
+              if (game.copyFailedOnce) {
+                // A fresh copy of the same game already failed
+                // this same check once — stop looping exports
+                // and say plainly what is needed instead.
+                game.needsReAdd = true;
+                if (game.source === 'local' || game.source === 'folder') saveLocalGames();
+                setPlayingBridge(false);
+                $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
+                showScreen('library');
+                window.handlePlayerOutcome('ps2', 'failed', 'The copy our app saved of ' + game.title + ' does not match the disc, and a fresh copy came out the same way. Please add the game again so the app can copy it properly.');
+                return;
+              }
+              game.copyFailedOnce = true;
+              if (game.source === 'local' || game.source === 'folder') saveLocalGames();
+              announce('The saved copy our app made of ' + game.title + ' was damaged, so it was removed. Making a fresh copy now.');
+              cached = '';
+            }
+          }
           if (cached) {
             announce('Starting ' + game.title + ' from the saved copy.');
             var launched = window.LynxosRetro.nativeLaunchCached(game.title, game.system, '');
@@ -2160,6 +2334,30 @@
   // the player when the last chunk lands. N64 always uses Parallel
   // (Mupen dropped in v1.4.13). An archived game (.7z/.zip/.rar)
   // is unpacked first and sent as its disc files instead.
+  // v2.0.4: persist a size learned after the add (from the
+  // disc structure check, or from a first download's true size)
+  // back into the game's library entry, wherever that entry
+  // lives — the local list for on-device and folder games, the
+  // Drive library record for synced games.
+  function persistGameSize(game) {
+    if (!game || !(game.size > 0)) return;
+    try {
+      if (game.source === 'local' || game.source === 'folder') { saveLocalGames(); return; }
+      if (game.source === 'synced') {
+        var recId = String(game.id).replace(/^drive-/, '');
+        for (var i = 0; i < driveLibrary.length; i++) {
+          if (driveLibrary[i].id === recId) {
+            if (driveLibrary[i].size !== game.size) {
+              driveLibrary[i].size = game.size;
+              writeDriveLibrary().catch(function () {});
+            }
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
   function exportGameForNative(game) {
     if (!window.LynxosRetro || !window.LynxosRetro.nativeBegin) {
       return Promise.reject(new Error('This version cannot start the native player.'));
@@ -2168,6 +2366,10 @@
       $('nowPlaying').textContent = 'Downloading ' + game.title + ', ' + percent + ' percent.';
     }).then(function (blob) {
       if (!blob) throw new Error('Could not load ' + game.title + '.');
+      // v2.0.4: an entry with no recorded size learns it from
+      // the file itself on first play, so later plays of our
+      // saved copy can be checked against it.
+      if (!(game.size > 0) && blob.size > 0) { game.size = blob.size; persistGameSize(game); }
       return readBlobHead(blob).then(function (head) {
         var type = archiveTypeOf(head);
         if (!type) return exportSingleFileForNative(game, blob);
@@ -2800,6 +3002,9 @@
       source: 'synced',
       romUrl: rec.source === 'url' ? rec.romUrl : null,
       storagePath: rec.source === 'upload' ? rec.fileId : null,
+      // v2.0.4: the add-time size recorded in the library
+      // record (0 when the record predates size recording).
+      size: rec.size || 0,
       // v1.4.16: the unpacked files the tablet synced for the TV
       // ({ name, size, fileId } per file) and the play file's name.
       // Null when the tablet has not prepared this game yet.
@@ -3576,7 +3781,11 @@
       announce('Uploading ' + title + ', 0 percent.');
       var rec = {
         title: title, system: system, core: core,
-        source: 'upload', fileId: null, romUrl: null
+        source: 'upload', fileId: null, romUrl: null,
+        // v2.0.4: his file's true size at add time, kept in the
+        // Drive library record — the witness our saved copies
+        // are checked against on every device.
+        size: file.size || 0
       };
       uploadWithProgress(fileName, file, title, function (percent) {
         setAddProgress(percent, title);
@@ -3606,6 +3815,9 @@
         localGames.unshift({
           id: id, title: title, system: system, core: core, author: 'You',
           source: 'local', idbKey: id, fileName: file.name,
+          // v2.0.4: his file's true size at add time — the
+          // witness our keeper/cache copies are checked against.
+          size: file.size || 0,
           addedAt: new Date().toISOString()
         });
         saveLocalGames();
@@ -3880,6 +4092,16 @@
     $('syncBtn').addEventListener('click', doSync);
     $('romsFolderBtn').addEventListener('click', pickRomsFolder);
     $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
+    // Last game report (v2.0.4): show and speak the stored
+    // report on demand; dismiss clears it for good.
+    $('lastReportBtn').addEventListener('click', openGameReport);
+    $('reportSpeakBtn').addEventListener('click', function () {
+      var text = storedReportText();
+      if (text) { announce(text); announceUrgent(text); }
+      else announce('No game report yet.');
+    });
+    $('reportDismissBtn').addEventListener('click', dismissGameReport);
+    $('reportBackBtn').addEventListener('click', function () { showScreen('library'); });
     $('backBtn').addEventListener('click', function () { location.reload(); });
     updateRomsFolderNote('');
     // A folder picked in an earlier session rescans itself on

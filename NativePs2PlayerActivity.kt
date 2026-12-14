@@ -723,7 +723,21 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
-                val reason = lastErrorOr(e.message ?: "Could not start $gameTitle.")
+                var reason = lastErrorOr(e.message ?: "Could not start $gameTitle.")
+                /* v2.0.4: a failure while preparing or loading the
+                   game, when the file being read is the app's OWN
+                   saved copy (the extract-once cache), is a failure
+                   of our copy, not of Justin's game — his original
+                   is proven good. MainActivity removes that copy
+                   when a "failed" outcome lands (its F3 rule), so
+                   say what happens next: the next try makes a fresh
+                   copy. Folder and keeper-copy plays hand the core
+                   other paths and never get this sentence. */
+                val cacheRoot = File(filesDir, "extracted-games").absolutePath + "/"
+                if (gamePath.startsWith(cacheRoot) &&
+                    (loadStage == "preparing the game file" || loadStage == "loading the game")) {
+                    reason += " The copy our app saved has been removed, so the next try will make a fresh copy of your game."
+                }
                 // The reason also goes back to the page: the
                 // player's own speech may be silent on the TV, and
                 // the Toast carries the full text for the same reason.

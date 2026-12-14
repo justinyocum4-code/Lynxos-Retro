@@ -145,6 +145,12 @@
  */
 
 #define _POSIX_C_SOURCE 200809L
+/* v2.0.4: 64-bit file offsets even on 32-bit Android (the TV) —
+   a PS2 DVD image is commonly over 2 GiB, and a 32-bit ftell()
+   overflows negative on one, which the load probe below would
+   report as "The game file could not be read." for a file that
+   is perfectly readable. Our probe, our bug. */
+#define _FILE_OFFSET_BITS 64
 
 #include <android/log.h>
 #include <android/native_window.h>
@@ -1824,9 +1830,9 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
     g_game_size = 0;
     if (g_need_fullpath) {
         FILE *img = fopen(g_game_path, "rb");
-        long img_size = -1;
+        off_t img_size = -1;
         if (img) {
-            if (fseek(img, 0, SEEK_END) == 0) img_size = ftell(img);
+            if (fseeko(img, 0, SEEK_END) == 0) img_size = ftello(img);
             fclose(img);
         }
         if (img_size <= 0) {
@@ -1835,14 +1841,14 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadGame(JNIEnv *env, job
             if (title) (*env)->ReleaseStringUTFChars(env, jtitle, title);
             return JNI_FALSE;
         }
-        LOGI("fullpath load: %s (%ld bytes, streamed by the core)", g_game_path, img_size);
+        LOGI("fullpath load: %s (%lld bytes, streamed by the core)", g_game_path, (long long)img_size);
     } else {
         FILE *rom = fopen(g_game_path, "rb");
-        long rom_size = -1;
+        off_t rom_size = -1;
         if (rom) {
-            if (fseek(rom, 0, SEEK_END) == 0) rom_size = ftell(rom);
+            if (fseeko(rom, 0, SEEK_END) == 0) rom_size = ftello(rom);
             if (rom_size > 0) {
-                fseek(rom, 0, SEEK_SET);
+                fseeko(rom, 0, SEEK_SET);
                 g_game_data = malloc((size_t)rom_size);
                 if (g_game_data && fread(g_game_data, 1, (size_t)rom_size, rom) != (size_t)rom_size) {
                     free(g_game_data);
