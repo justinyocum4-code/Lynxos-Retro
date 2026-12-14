@@ -18,7 +18,6 @@
   h2 { color: #F2F2F2; font-size: 26px; margin: 16px 0 8px 0; }
   p { line-height: 1.5; }
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-  #syncStatus { color: #B8B8BE; font-size: 16px; margin: 4px 0 16px 0; }
   .note { color: #B8B8BE; font-size: 16px; }
   .error { color: #ff8080; font-size: 17px; font-weight: bold; }
   .ok { color: #7dff8a; font-size: 17px; font-weight: bold; }
@@ -52,7 +51,7 @@
   .actions { margin: 20px 0; }
   /* TV side menu (v1.4.14, Fix 5): the Menu button is hidden on
      the tablet, where the top tabs stay. On TV the panel replaces
-     the tabs and the Add / Sync / Account row. */
+     the tabs and the Add / folder row. */
   #tvMenuBtn { display: none; }
   #tvMenuPanel { position: fixed; left: 0; top: 0; bottom: 0; width: min(620px, 88vw); background: #1A1A1E; border-right: 2px solid #3A3A41; z-index: 60; overflow-y: auto; padding: 28px; }
   #tvMenuPanel h2 { margin-top: 0; }
@@ -83,16 +82,16 @@
   body.tv .game-tag { font-size: 21px; }
   body.tv .game-cover { height: 300px; }
   body.tv .cover-letter { font-size: 96px; }
-  body.tv #syncStatus, body.tv .note { font-size: 23px; }
+  body.tv .note { font-size: 23px; }
   body.tv #playerOutcomeLine { font-size: 23px; }
   body.tv input[type="text"], body.tv input[type="email"], body.tv input[type="password"], body.tv input[type="url"], body.tv select { max-width: 900px; font-size: 26px; }
   body.tv label { font-size: 25px; }
-  /* On TV the Add / Sync / Account buttons sit at the top of the library. */
+  /* On TV the library action buttons sit at the top of the library. */
   body.tv #libraryScreen:not([hidden]) { display: flex; flex-direction: column; }
   body.tv #libraryScreen .actions { order: -1; }
   body.tv .tv-only { display: block; }
   /* TV side menu: the Menu button sits top-left; the top tabs and
-     the Add / Sync / Account row are hidden — they live in the panel. */
+     the library action rows are hidden — they live in the panel. */
   body.tv #tvMenuBtn { display: block; align-self: flex-start; }
   body.tv #systemTabs { display: none; }
   body.tv #libraryScreen .actions { display: none; }
@@ -102,17 +101,11 @@
   body.tv #playerScreen #nowPlaying { display: none; }
   body.tv #game { width: 100%; height: 100%; min-height: 0; margin: 0; border: 0; border-radius: 0; }
   body.tv #game canvas { max-width: 100%; max-height: 100%; }
-  /* The Google sign-in code: big gold letters, easy to read aloud. */
-  #driveCode { font-size: 48px; font-weight: bold; color: #F5C518; letter-spacing: 4px; margin: 8px 0; }
-  #driveCodeUrl { font-size: 24px; font-weight: bold; }
-  body.tv #driveCode { font-size: 72px; letter-spacing: 6px; }
-  body.tv #driveCodeUrl { font-size: 32px; }
 </style>
 </head>
 <body>
 <div id="lynxos-retro-app">
   <h1>Lynxos Retro</h1>
-  <p id="syncStatus" role="status">Checking cloud sync…</p>
   <p id="keyTest" class="note tv-only" role="status"></p>
   <div id="live" aria-live="polite" class="sr-only"></div>
   <div id="liveAssertive" aria-live="assertive" class="sr-only"></div>
@@ -127,8 +120,6 @@
     <p id="emptyState" class="note" hidden></p>
     <div class="actions">
       <button type="button" id="addGameBtn">Add a game</button>
-      <button type="button" id="syncBtn">Sync now</button>
-      <button type="button" id="accountBtn">Account</button>
     </div>
     <div class="actions">
       <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
@@ -138,7 +129,7 @@
   </main>
 
   <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
-       Sync / Account buttons, as a dialog. TV only — the Menu
+       folder buttons, as a dialog. TV only — the Menu
        button that opens it is hidden on the tablet. -->
   <div id="tvMenuPanel" role="dialog" aria-modal="true" aria-label="Menu" hidden>
     <h2>Menu</h2>
@@ -150,10 +141,6 @@
   <section id="addScreen" hidden aria-label="Add a game">
     <h2>Add a game</h2>
     <p id="addStatus" role="status"></p>
-    <div id="addProgressWrap" hidden>
-      <progress id="addProgress" max="100" value="0" aria-hidden="true"></progress>
-      <p id="addProgressText"></p>
-    </div>
     <label for="addTitle">Game title</label>
     <input type="text" id="addTitle" placeholder="e.g. My Game">
     <label for="addSystem">System</label>
@@ -164,7 +151,6 @@
     <label for="addFile">Game file</label>
     <input type="file" id="addFile">
     <p class="note" id="addChdHint" hidden></p>
-    <p class="note" id="addSyncNote"></p>
     <div class="actions">
       <button type="button" id="addSaveBtn">Add game</button>
       <button type="button" id="addCancelBtn">Back to library</button>
@@ -187,30 +173,6 @@
     </div>
   </section>
 
-  <!-- Account / cloud sync -->
-  <section id="accountScreen" hidden aria-label="Account and cloud sync">
-    <h2>Account and cloud sync</h2>
-    <p id="accountStatus" role="status"></p>
-    <p class="note">Sign in with your Google account and your game library syncs between your tablet and your Google TV through Google Drive. A game added on the tablet shows up on the TV. Google Drive holds up to 15 GB free, and a single game file can be far bigger than the old 50 MB limit.</p>
-    <p id="driveSpace" class="note" role="status"></p>
-    <div class="actions">
-      <button type="button" id="driveSignInBtn">Sign in with Google</button>
-      <button type="button" id="driveSignOutBtn">Sign out</button>
-      <button type="button" id="accountBackBtn">Back to library</button>
-    </div>
-    <div id="driveCodeWrap" hidden>
-      <h2>Your sign-in code</h2>
-      <p class="note">On your tablet, open the browser and go to:</p>
-      <p id="driveCodeUrl">google.com/device</p>
-      <p class="note">Then type in this code:</p>
-      <p id="driveCode" role="status"></p>
-      <p class="note">The code works for about 30 minutes. This page keeps checking — once you type the code in, you are signed in here.</p>
-      <div class="actions">
-        <button type="button" id="driveCancelBtn">Cancel sign-in</button>
-      </div>
-    </div>
-  </section>
-
   <!-- Player -->
   <section id="playerScreen" hidden aria-label="Game player">
     <div class="actions">
@@ -220,8 +182,6 @@
     <div id="game" role="region" aria-label="Game player"></div>
   </section>
 </div>
-<script src="supabase-config.js"></script>
-<script src="drive-config.js"></script>
 <script>
 (function () {
   'use strict';
@@ -267,12 +227,13 @@
   }
 
   // v2.1.1: no games are pre-installed. The library shows only the
-  // games synced from Drive and the games added on this device.
+  // games in the ROMs folder and the games added on this device.
+  // v2.1.6: Google Drive is gone — nothing is downloaded from the
+  // cloud any more.
 
   // ---------- State ----------
 
   var currentTab = 'all';
-  var syncedGames = [];   // from the Google Drive library, newest first
   var localGames = loadLocalGames(); // from localStorage, newest first
 
   function $(id) { return document.getElementById(id); }
@@ -291,10 +252,10 @@
     var m = msg.toLowerCase();
     if (!msg) return 'Something went wrong, but the app did not say what. Check your connection and try again.';
     if (m.indexOf('failed to fetch') !== -1 || m.indexOf('network') !== -1) return 'The connection dropped. Check your Wi-Fi and try again.';
-    if (m.indexOf('timeout') !== -1 || m.indexOf('timed out') !== -1 || m.indexOf('stuck') !== -1) return 'The upload timed out. Your connection may be slow, try again.';
-    if (m.indexOf('too large') !== -1 || m.indexOf('payload') !== -1 || m.indexOf('413') !== -1) return 'The file is too big for the cloud. Google Drive takes very large files, so check your connection and try again.';
-    if (m.indexOf('row-level security') !== -1 || m.indexOf('permission') !== -1 || m.indexOf('unauthorized') !== -1 || m.indexOf('401') !== -1 || m.indexOf('403') !== -1) return 'The cloud would not let you upload. Try signing out and back in.';
-    if (m.indexOf('already exists') !== -1 || m.indexOf('duplicate') !== -1) return 'That file is already in the cloud. It may have uploaded already, check your library.';
+    if (m.indexOf('timeout') !== -1 || m.indexOf('timed out') !== -1 || m.indexOf('stuck') !== -1) return 'Saving took too long and timed out. Try again.';
+    if (m.indexOf('too large') !== -1 || m.indexOf('payload') !== -1 || m.indexOf('413') !== -1) return 'That file is too large to add on this device.';
+    if (m.indexOf('row-level security') !== -1 || m.indexOf('permission') !== -1 || m.indexOf('unauthorized') !== -1 || m.indexOf('401') !== -1 || m.indexOf('403') !== -1) return 'The app was not allowed to save that file. Try again.';
+    if (m.indexOf('already exists') !== -1 || m.indexOf('duplicate') !== -1) return 'That game is already in your library.';
     return msg;
   }
 
@@ -306,9 +267,8 @@
     if (!msg) return 'Something went wrong, but the app did not say what. Check your connection and try again.';
     if (m.indexOf('failed to fetch') !== -1 || m.indexOf('network') !== -1) return 'The connection dropped. Check your Wi-Fi and try again.';
     if (m.indexOf('timeout') !== -1 || m.indexOf('timed out') !== -1 || m.indexOf('stuck') !== -1) return 'The download timed out. Your connection may be slow, try again.';
-    if (m.indexOf('not found') !== -1 || m.indexOf('404') !== -1) return 'The game file is no longer in the cloud. It may have been deleted.';
-    if (m.indexOf('row-level security') !== -1 || m.indexOf('permission') !== -1 || m.indexOf('unauthorized') !== -1 || m.indexOf('401') !== -1 || m.indexOf('403') !== -1) return 'The cloud would not let you download this game. Try signing out and back in.';
-    if (m.indexOf('not signed in') !== -1) return 'You are not signed in. Sign in and try again.';
+    if (m.indexOf('not found') !== -1 || m.indexOf('404') !== -1) return 'The game file could not be found on this device. It may have been deleted.';
+    if (m.indexOf('row-level security') !== -1 || m.indexOf('permission') !== -1 || m.indexOf('unauthorized') !== -1 || m.indexOf('401') !== -1 || m.indexOf('403') !== -1) return 'The app was not allowed to open this game file.';
     return msg;
   }
 
@@ -320,19 +280,6 @@
     setStatus(status, text, 'error');
     announce(text);
     announceUrgent(text);
-    showAddProgress(false);
-  }
-
-  function showAddProgress(show) {
-    var wrap = $('addProgressWrap');
-    if (wrap) wrap.hidden = !show;
-  }
-
-  function setAddProgress(percent, title) {
-    var bar = $('addProgress');
-    var label = $('addProgressText');
-    if (bar) bar.value = percent;
-    if (label) label.textContent = 'Uploading ' + title + ', ' + percent + ' percent.';
   }
   // Called by the Android app to speak a short message (run latch on/off).
   window.__announce = function (text) { announce(text); };
@@ -548,7 +495,6 @@
     $('libraryScreen').hidden = name !== 'library';
     $('addScreen').hidden = name !== 'add';
     $('editScreen').hidden = name !== 'edit';
-    $('accountScreen').hidden = name !== 'account';
     $('playerScreen').hidden = name !== 'player';
   }
 
@@ -608,8 +554,8 @@
   // ---------- TV side menu (v1.4.14, Fix 5) ----------
 
   // On TV the library's navigation — the system tabs across the top
-  // plus Add a game / Sync now / Account — lives in a side panel
-  // opened from a Menu button, following the Lynxos Store's TV
+  // plus Add a game and the ROMs folder actions — lives in a side
+  // panel opened from a Menu button, following the Lynxos Store's TV
   // side-menu pattern: a real visible Menu button top-left, the menu
   // as a proper dialog TalkBack can reach (role="dialog",
   // aria-modal, inert background while open, open/close announced
@@ -644,9 +590,7 @@
     [
       { label: 'Add a game', run: goAddGame },
       { label: 'Pick ROMs folder', run: pickRomsFolder },
-      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } },
-      { label: 'Sync now', run: doSync },
-      { label: 'Account', run: goAccount }
+      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } }
     ].forEach(function (item) {
       var li = document.createElement('li');
       li.setAttribute('role', 'listitem');
@@ -683,7 +627,7 @@
     try { lib.inert = false; } catch (e) {}
     lib.removeAttribute('aria-hidden');
     // Picking an item closes silently so the destination's own
-    // announcement (the system and game count, the sync status) is
+    // announcement (the system and game count) is
     // what Justin hears, not "Menu closed" over it.
     if (!silent) announce('Menu closed.');
     if (returnFocus) focusTvMenuBtn();
@@ -694,17 +638,16 @@
   }
 
   function allGames() {
-    // Synced games first (newest first), then games added on this
-    // device (newest first). Nothing is pre-installed.
-    return syncedGames.concat(localGames);
+    // The library is the ROMs folder's games plus the games added
+    // on this device (both live in localGames). Nothing is
+    // pre-installed, and nothing comes from the cloud (v2.1.6).
+    return localGames;
   }
   // v1.5.1: Nintendo 64 was removed from the menu at Justin's
   // request (Nov 27, 2026) — its native player never worked
   // reliably on the TV. v2.1.0: PlayStation is back (the
   // restore), and PlayStation 2 — the v2.0.x detour, shelved at
-  // Justin's call — is hidden in its place. Their games stay
-  // in Drive and in library.json, hidden here, so they can
-  // come back.
+  // Justin's call — is hidden in its place.
   // v2.1.4: Nintendo 64 is back at Justin's order — only
   // PlayStation 2 stays hidden.
   var REMOVED_SYSTEMS = ['ps2'];
@@ -715,7 +658,6 @@
   }
 
   function sourceTag(game) {
-    if (game.source === 'synced') return 'Synced';
     if (game.source === 'folder') return 'ROMs folder';
     if (game.source === 'local') return 'On this device';
     return 'On this device';
@@ -1416,15 +1358,6 @@
       });
       return;
     }
-    var isCloud = !!game.storagePath;
-    if (isCloud) {
-      // Show the player screen now so the download has somewhere
-      // visible to report to; the spoken progress comes from the
-      // download itself. "Loading" on purpose: a cached game says
-      // nothing about downloading, it just starts.
-      showScreen('player');
-      $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-    }
     resolveGameUrl(game, function (percent) {
       $('nowPlaying').textContent = 'Downloading ' + game.title + ', ' + percent + ' percent.';
     }).then(function (url) {
@@ -1538,43 +1471,18 @@
     });
   }
 
-  // Cloud games are cached on this device (IndexedDB, keyed by their
-  // Drive file id) so a game you already played does not download
-  // again. The cache key is the file id itself, so if the file ever
-  // changes the key changes too and the new file downloads. Cached
-  // files are removed when the game is deleted. No size cap is
-  // enforced here: Drive files can be big (the 160 MB Yu-Gi-Oh! set
-  // is the largest so far), and the TV has 32 GB of storage — if the
-  // cache ever grows too big, the next step is an eviction pass, not
-  // a settings screen.
-  function cloudCacheKey(storagePath) { return 'cloud:' + storagePath; }
+  // v2.1.6: a game record that still points at the old cloud
+  // library (a Drive file id in storagePath) can no longer be
+  // played — nothing is downloaded from the cloud any more. It
+  // fails with plain words instead of a download attempt.
+  var OLD_CLOUD_GAME_ERROR = 'This game came from the old cloud library, which this app no longer uses. Add the game file on this device, or put it in your ROMs folder.';
 
   // Returns a playable URL for a game: a local file path, a remote
-  // link, a downloaded cloud file, or a locally stored file.
+  // link, or a locally stored file.
   function resolveGameUrl(game, onProgress) {
     if (game.file) return Promise.resolve(game.file);
     if (game.romUrl) return Promise.resolve(game.romUrl);
-    if (game.storagePath) {
-      if (!currentUser) return Promise.reject(new Error('Not signed in.'));
-      // v1.4.16: if the tablet already unpacked this game, play the
-      // unpacked main file instead of the archive — no in-browser
-      // extraction at play time. Any failure here falls back to the
-      // archive below, so a bad unpacked file never blocks play.
-      var unpacked = unpackedMainFile(game);
-      if (unpacked) {
-        var ukey = cloudCacheKey(unpacked.fileId);
-        return idbGet(ukey).catch(function () { return null; }).then(function (blob) {
-          if (blob) return URL.createObjectURL(blob);
-          return downloadWithProgress(unpacked.fileId, game.title, onProgress || function () {}).then(function (downloaded) {
-            idbPut(ukey, downloaded).catch(function () {});
-            return URL.createObjectURL(downloaded);
-          });
-        }).catch(function () {
-          return resolveGameUrlArchive(game, onProgress);
-        });
-      }
-      return resolveGameUrlArchive(game, onProgress);
-    }
+    if (game.storagePath) return Promise.reject(new Error(OLD_CLOUD_GAME_ERROR));
     if (game.idbKey) {
       return idbGet(game.idbKey).then(function (blob) {
         if (!blob) throw new Error('File not found on this device.');
@@ -1582,22 +1490,6 @@
       });
     }
     return Promise.resolve(null);
-  }
-
-  // The archive path of resolveGameUrl above, factored out so the
-  // unpacked-file attempt can fall back to it.
-  function resolveGameUrlArchive(game, onProgress) {
-    var key = cloudCacheKey(game.storagePath);
-    // A cache-read failure must never stop play: it just means
-    // download instead. A download failure still reaches playGame.
-    return idbGet(key).catch(function () { return null; }).then(function (blob) {
-      if (blob) return URL.createObjectURL(blob);
-      return downloadWithProgress(game.storagePath, game.title, onProgress || function () {}).then(function (downloaded) {
-        // Cache it for next time; a cache failure must never stop play.
-        idbPut(key, downloaded).catch(function () {});
-        return URL.createObjectURL(downloaded);
-      });
-    });
   }
 
   // Same sources as resolveGameUrl, but returns the file itself so the
@@ -1609,15 +1501,7 @@
       return r.blob();
     });
     if (game.storagePath) {
-      if (!currentUser) return Promise.reject(new Error('Not signed in.'));
-      var key = cloudCacheKey(game.storagePath);
-      return idbGet(key).catch(function () { return null; }).then(function (blob) {
-        if (blob) return blob;
-        return downloadWithProgress(game.storagePath, game.title, onProgress || function () {}).then(function (downloaded) {
-          idbPut(key, downloaded).catch(function () {});
-          return downloaded;
-        });
-      });
+      return Promise.reject(new Error(OLD_CLOUD_GAME_ERROR));
     }
     if (game.idbKey) {
       return idbGet(game.idbKey).then(function (blob) {
@@ -2081,7 +1965,7 @@
             // A large file, chunked by the worker into 4 MB pieces
             // (v1.4.15). With a streamFile (v1.5.0),
             // the chunks flow through a byte-stream sink straight
-            // into the Drive upload — never reassembled, never a
+            // into that sink — never reassembled, never a
             // whole-file Blob — and the worker is acked (t:6) only
             // once the sink has room, which bounds the main thread
             // to ~16 MB of this file plus one 8 MB upload piece.
@@ -2517,22 +2401,12 @@
   }
 
   // Start a native-player game on the native player: the normal
-  // export (v1.5.2: the synced-unpacked path is gone with
-  // the unpack feature).
+  // export.
   function startNativeGame(game) {
     return exportGameForNative(game);
   }
 
 
-  // The unpacked main file for a game, or null when the tablet has
-  // not unpacked it (yet).
-  function unpackedMainFile(game) {
-    if (!game.unpackedFiles || !game.unpackedFiles.length || !game.unpackedMain) return null;
-    for (var i = 0; i < game.unpackedFiles.length; i++) {
-      if (game.unpackedFiles[i].name === game.unpackedMain) return game.unpackedFiles[i];
-    }
-    return null;
-  }
 
 
 
@@ -2550,1162 +2424,6 @@
     }
     return 'exit';
   };
-
-  // ---------- Cloud sync (Google Drive) ----------
-
-  // Sign-in is Google's device-code flow: the app shows a short code,
-  // Justin types it in at google.com/device on the tablet, and Google
-  // gives the app its own tokens. No password is ever typed in the app.
-  var DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-  var DRIVE_FOLDER_NAME = 'Lynxos Retro';
-  var DRIVE_LIBRARY_NAME = 'library.json';
-  var DRIVE_TOKENS_KEY = 'lr_drive_tokens';
-  var DRIVE_FOLDER_KEY = 'lr_drive_folder_id';
-  var DRIVE_LIBRARY_ID_KEY = 'lr_drive_library_id';
-  var DRIVE_MIGRATED_KEY = 'lr_drive_migrated';
-
-  var currentUser = null;   // { email } once signed in with Google
-  var syncConfigured = false;
-  var driveAccessToken = null;
-  var driveRefreshToken = null;
-  var driveTokenExpiry = 0; // epoch ms
-  var driveFolderId = null;
-  var driveLibraryId = null;
-  var driveLibrary = [];    // library.json records, newest first
-  var drivePollTimer = null;
-  var driveDeviceCode = null;
-  var drivePollInterval = 5;
-
-  function initDrive() {
-    var id = window.DRIVE_CLIENT_ID;
-    if (!id || id.indexOf('___') === 0 || id.indexOf('YOUR_') === 0) {
-      syncConfigured = false;
-      return;
-    }
-    syncConfigured = true;
-    loadDriveTokens();
-    try { driveFolderId = localStorage.getItem(DRIVE_FOLDER_KEY) || null; } catch (e) {}
-    try { driveLibraryId = localStorage.getItem(DRIVE_LIBRARY_ID_KEY) || null; } catch (e) {}
-  }
-
-  function saveDriveTokens() {
-    try {
-      localStorage.setItem(DRIVE_TOKENS_KEY, JSON.stringify({
-        access_token: driveAccessToken,
-        refresh_token: driveRefreshToken,
-        expiry: driveTokenExpiry,
-        email: currentUser ? currentUser.email : null
-      }));
-    } catch (e) {}
-  }
-  function loadDriveTokens() {
-    try {
-      var raw = localStorage.getItem(DRIVE_TOKENS_KEY);
-      if (!raw) return;
-      var t = JSON.parse(raw);
-      driveAccessToken = t.access_token || null;
-      driveRefreshToken = t.refresh_token || null;
-      driveTokenExpiry = t.expiry || 0;
-      if (t.email) currentUser = { email: t.email };
-    } catch (e) {}
-  }
-  function clearDriveTokens() {
-    driveAccessToken = null;
-    driveRefreshToken = null;
-    driveTokenExpiry = 0;
-    try { localStorage.removeItem(DRIVE_TOKENS_KEY); } catch (e) {}
-  }
-
-  // Plain request, no Google sign-in header (used for the device-code
-  // and token endpoints, which must not carry one).
-  function driveXhrNoAuth(method, url, body, contentType) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open(method, url);
-      if (contentType) xhr.setRequestHeader('Content-Type', contentType);
-      xhr.onload = function () { resolve({ status: xhr.status, text: xhr.responseText }); };
-      xhr.onerror = function () { reject(new Error('Network error. Check your Wi-Fi and try again.')); };
-      xhr.send(body || null);
-    });
-  }
-
-  // Request with the Google sign-in token. Resolves {status, text}.
-  function driveXhr(method, url, body, contentType) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open(method, url);
-      if (driveAccessToken) xhr.setRequestHeader('Authorization', 'Bearer ' + driveAccessToken);
-      if (contentType) xhr.setRequestHeader('Content-Type', contentType);
-      xhr.onload = function () { resolve({ status: xhr.status, text: xhr.responseText }); };
-      xhr.onerror = function () { reject(new Error('Network error. Check your Wi-Fi and try again.')); };
-      xhr.send(body || null);
-    });
-  }
-
-  // One Drive API call: makes sure the token is fresh first, and if
-  // Google answers 401 anyway, refreshes once and tries again.
-  function driveApi(method, url, body, contentType, retried) {
-    return ensureDriveToken().then(function () {
-      return driveXhr(method, url, body, contentType);
-    }).then(function (res) {
-      if (res.status === 401 && !retried) {
-        driveAccessToken = null;
-        driveTokenExpiry = 0;
-        return driveApi(method, url, body, contentType, true);
-      }
-      return res;
-    });
-  }
-
-  // Resolves once a usable access token is in hand, refreshing it
-  // first when it is expired. Rejects when there is no sign-in left
-  // to refresh (then the user signs in again).
-  function ensureDriveToken() {
-    if (driveAccessToken && driveTokenExpiry > Date.now() + 60000) return Promise.resolve();
-    if (!driveRefreshToken) {
-      return Promise.reject(new Error('You are not signed in. Sign in and try again.'));
-    }
-    var body = 'grant_type=refresh_token' +
-      '&client_id=' + encodeURIComponent(window.DRIVE_CLIENT_ID) +
-      '&client_secret=' + encodeURIComponent(window.DRIVE_CLIENT_SECRET || '') +
-      '&refresh_token=' + encodeURIComponent(driveRefreshToken);
-    return driveXhrNoAuth('POST', 'https://oauth2.googleapis.com/token', body, 'application/x-www-form-urlencoded')
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400 || !data.access_token) {
-          clearDriveTokens();
-          currentUser = null;
-          throw new Error('Your Google sign-in expired. Sign in again.');
-        }
-        driveAccessToken = data.access_token;
-        if (data.refresh_token) driveRefreshToken = data.refresh_token;
-        driveTokenExpiry = Date.now() + (data.expires_in || 3600) * 1000;
-        saveDriveTokens();
-      });
-  }
-
-  // Who is signed in, and how much Drive space is free. Fills in
-  // currentUser and the free-space line on the Account screen.
-  function driveAbout() {
-    return driveApi('GET', 'https://www.googleapis.com/drive/v3/about?fields=user,storageQuota')
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400) throw new Error((data.error && data.error.message) || 'Could not reach Google Drive.');
-        if (data.user && data.user.emailAddress) currentUser = { email: data.user.emailAddress };
-        updateDriveSpace(data.storageQuota);
-        saveDriveTokens();
-      });
-  }
-
-  function updateDriveSpace(quota) {
-    var el = $('driveSpace');
-    if (!el) return;
-    if (!quota || !quota.limit) { el.textContent = ''; return; }
-    var free = Math.max(0, Number(quota.limit) - Number(quota.usage || 0));
-    var gb = (free / 1000000000).toFixed(1);
-    el.textContent = 'Google Drive: ' + gb + ' GB free.';
-  }
-
-  function updateSyncStatus() {
-    var el = $('syncStatus');
-    if (!syncConfigured) {
-      el.textContent = 'Cloud sync is not set up yet — games you add on this device work offline.';
-    } else if (currentUser) {
-      el.textContent = 'Signed in with Google as ' + currentUser.email + ' — your library syncs through Google Drive.';
-    } else {
-      el.textContent = 'Not signed in — games you add stay on this device. Sign in with Google to sync them to your TV.';
-    }
-    var note = $('addSyncNote');
-    if (note) {
-      note.textContent = (!syncConfigured)
-        ? 'Cloud sync is not set up yet, so this game will be added on this device only.'
-        : (currentUser
-          ? 'Signed in — this game will be saved to your Google Drive library and show up on your TV.'
-          : 'Not signed in — this game will be added on this device only. Sign in with Google to sync it.');
-    }
-  }
-
-  function updateAccountStatus(msg, kind) {
-    var el = $('accountStatus');
-    if (msg) setStatus(el, msg, kind);
-    else if (!syncConfigured) setStatus(el, 'Cloud sync is not set up yet. Games you add on this device work offline.', '');
-    else if (currentUser) setStatus(el, 'Signed in with Google as ' + currentUser.email + '.', 'ok');
-    else setStatus(el, 'Not signed in.', '');
-  }
-
-  // ---------- Account: sign in with Google (device-code flow) ----------
-
-  function setDriveBusy(busy) {
-    $('driveSignInBtn').disabled = busy;
-    $('driveSignOutBtn').disabled = busy;
-  }
-
-  function authStatus(msg, kind) {
-    updateAccountStatus(msg, kind);
-    announce(msg);
-  }
-
-  // "ABCD-EFGH" -> "A B C D, E F G H" so TalkBack reads every letter.
-  function spellCode(code) {
-    return code.split('-').map(function (part) {
-      return part.split('').join(' ');
-    }).join(', ');
-  }
-
-  function startDriveSignIn() {
-    if (!syncConfigured) { authStatus('Cloud sync is not set up yet.', 'error'); return; }
-    setDriveBusy(true);
-    authStatus('Getting your sign-in code…', '');
-    var body = 'client_id=' + encodeURIComponent(window.DRIVE_CLIENT_ID) +
-      '&scope=' + encodeURIComponent(DRIVE_SCOPE);
-    driveXhrNoAuth('POST', 'https://oauth2.googleapis.com/device/code', body, 'application/x-www-form-urlencoded')
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400 || !data.device_code || !data.user_code) {
-          throw new Error((data && data.error_description) || 'Could not start Google sign-in.');
-        }
-        driveDeviceCode = data.device_code;
-        drivePollInterval = data.interval || 5;
-        showDriveCode(data.user_code, data.verification_url || 'https://www.google.com/device');
-        pollDriveCode();
-      }).catch(function (err) {
-        setDriveBusy(false);
-        authStatus(err && err.message ? err.message : 'Could not start Google sign-in.', 'error');
-      });
-  }
-
-  function showDriveCode(code, url) {
-    var wrap = $('driveCodeWrap');
-    if (wrap) wrap.hidden = false;
-    var codeEl = $('driveCode');
-    if (codeEl) codeEl.textContent = code;
-    var urlEl = $('driveCodeUrl');
-    if (urlEl) urlEl.textContent = url.replace(/^https:\/\//, '');
-    var msg = 'Your Google sign-in code is ' + spellCode(code) + '. On your tablet, go to google.com/device and type it in.';
-    authStatus(msg, '');
-    announceUrgent(msg);
-  }
-
-  function pollDriveCode() {
-    if (drivePollTimer) clearInterval(drivePollTimer);
-    drivePollTimer = setInterval(function () {
-      var body = 'grant_type=urn:ietf:params:oauth:grant-type:device_code' +
-        '&device_code=' + encodeURIComponent(driveDeviceCode) +
-        '&client_id=' + encodeURIComponent(window.DRIVE_CLIENT_ID) +
-        '&client_secret=' + encodeURIComponent(window.DRIVE_CLIENT_SECRET || '');
-      driveXhrNoAuth('POST', 'https://oauth2.googleapis.com/token', body, 'application/x-www-form-urlencoded')
-        .then(function (res) {
-          var data = {};
-          try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-          if (res.status === 200 && data.access_token) {
-            clearInterval(drivePollTimer);
-            drivePollTimer = null;
-            driveAccessToken = data.access_token;
-            driveRefreshToken = data.refresh_token || null;
-            driveTokenExpiry = Date.now() + (data.expires_in || 3600) * 1000;
-            var wrap = $('driveCodeWrap');
-            if (wrap) wrap.hidden = true;
-            setDriveBusy(false);
-            driveAbout().then(function () {
-              saveDriveTokens();
-              updateSyncStatus();
-              authStatus('Signed in with Google as ' + (currentUser ? currentUser.email : '') + '.', 'ok');
-              syncLibrary().then(function () { return migrateFromSupabase(); });
-            }).catch(function (err) {
-              authStatus(err && err.message ? err.message : 'Signed in, but Drive did not answer.', 'error');
-            });
-            return;
-          }
-          var errCode = data.error || '';
-          if (errCode === 'authorization_pending') return; // keep waiting
-          if (errCode === 'slow_down') {
-            drivePollInterval += 5;
-            clearInterval(drivePollTimer);
-            drivePollTimer = null;
-            pollDriveCode();
-            return;
-          }
-          clearInterval(drivePollTimer);
-          drivePollTimer = null;
-          setDriveBusy(false);
-          var wrap2 = $('driveCodeWrap');
-          if (wrap2) wrap2.hidden = true;
-          if (errCode === 'access_denied') authStatus('Sign-in was cancelled.', 'error');
-          else if (errCode === 'expired_token') authStatus('That code expired. Tap Sign in with Google to get a new one.', 'error');
-          else if (errCode === 'invalid_client') authStatus('Google did not accept the app sign-in secret, so this code cannot work. The secret in the app needs fixing first.', 'error');
-          else authStatus((data.error_description) || 'Google sign-in did not work.', 'error');
-        }).catch(function () {
-          // A network blip while polling: keep waiting; the next tick
-          // tries again. The code itself stays valid for ~30 minutes.
-        });
-    }, drivePollInterval * 1000);
-  }
-
-  function cancelDriveSignIn() {
-    if (drivePollTimer) { clearInterval(drivePollTimer); drivePollTimer = null; }
-    driveDeviceCode = null;
-    var wrap = $('driveCodeWrap');
-    if (wrap) wrap.hidden = true;
-    setDriveBusy(false);
-    authStatus('Sign-in cancelled.', '');
-  }
-
-  function signOutDrive() {
-    if (!syncConfigured) { authStatus('Cloud sync is not set up yet.', 'error'); return; }
-    setDriveBusy(true);
-    var token = driveRefreshToken || driveAccessToken;
-    var done = function () {
-      clearDriveTokens();
-      currentUser = null;
-      syncedGames = [];
-      driveLibrary = [];
-      renderList();
-      setDriveBusy(false);
-      updateSyncStatus();
-      authStatus('Signed out of Google Drive.', 'ok');
-    };
-    if (!token) { done(); return; }
-    // Revoke is best-effort: even if it fails, the tokens are gone here.
-    driveXhrNoAuth('POST', 'https://oauth2.googleapis.com/revoke', 'token=' + encodeURIComponent(token), 'application/x-www-form-urlencoded')
-      .then(done, done);
-  }
-
-  // ---------- Drive library (library.json in the Lynxos Retro folder) ----------
-
-  function ensureDriveFolder() {
-    if (driveFolderId) return Promise.resolve(driveFolderId);
-    var q = "mimeType = 'application/vnd.google-apps.folder' and name = '" + DRIVE_FOLDER_NAME + "' and trashed = false";
-    return driveApi('GET', 'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(q) + '&fields=files(id,name)')
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400) throw new Error((data.error && data.error.message) || 'Could not reach Google Drive.');
-        if (data.files && data.files.length) {
-          driveFolderId = data.files[0].id;
-          try { localStorage.setItem(DRIVE_FOLDER_KEY, driveFolderId); } catch (e) {}
-          return driveFolderId;
-        }
-        return driveApi('POST', 'https://www.googleapis.com/drive/v3/files', JSON.stringify({ name: DRIVE_FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder' }), 'application/json')
-          .then(function (res2) {
-            var d2 = {};
-            try { d2 = JSON.parse(res2.text || '{}'); } catch (e) {}
-            if (res2.status >= 400 || !d2.id) throw new Error((d2.error && d2.error.message) || 'Could not make the Lynxos Retro folder in Drive.');
-            driveFolderId = d2.id;
-            try { localStorage.setItem(DRIVE_FOLDER_KEY, driveFolderId); } catch (e) {}
-            return driveFolderId;
-          });
-      });
-  }
-
-  function readDriveLibrary() {
-    var q = "name = '" + DRIVE_LIBRARY_NAME + "' and '" + driveFolderId + "' in parents and trashed = false";
-    return driveApi('GET', 'https://www.googleapis.com/drive/v3/files?q=' + encodeURIComponent(q) + '&fields=files(id,name)')
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400) throw new Error((data.error && data.error.message) || 'Could not read your Drive library.');
-        if (!data.files || !data.files.length) { driveLibraryId = null; return []; }
-        driveLibraryId = data.files[0].id;
-        try { localStorage.setItem(DRIVE_LIBRARY_ID_KEY, driveLibraryId); } catch (e) {}
-        return driveApi('GET', 'https://www.googleapis.com/drive/v3/files/' + driveLibraryId + '?alt=media')
-          .then(function (res2) {
-            if (res2.status >= 400) throw new Error('Could not download your Drive library.');
-            var list = [];
-            try { list = JSON.parse(res2.text || '[]'); } catch (e) { list = []; }
-            return Array.isArray(list) ? list : [];
-          });
-      });
-  }
-
-  // Saves the whole library list back to library.json in Drive.
-  function writeDriveLibrary() {
-    var json = JSON.stringify(driveLibrary);
-    if (driveLibraryId) {
-      return driveApi('PATCH', 'https://www.googleapis.com/upload/drive/v3/files/' + driveLibraryId + '?uploadType=media', json, 'application/json')
-        .then(function (res) {
-          if (res.status >= 400) throw new Error('Could not save your Drive library.');
-        });
-    }
-    var boundary = 'lynxos-retro-' + Date.now();
-    var meta = JSON.stringify({ name: DRIVE_LIBRARY_NAME, parents: [driveFolderId] });
-    var body = '--' + boundary + '\r\n' +
-      'Content-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n' +
-      '--' + boundary + '\r\n' +
-      'Content-Type: application/json\r\n\r\n' + json + '\r\n' +
-      '--' + boundary + '--';
-    return driveApi('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', body, 'multipart/related; boundary=' + boundary)
-      .then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        if (res.status >= 400 || !data.id) throw new Error((data.error && data.error.message) || 'Could not save your Drive library.');
-        driveLibraryId = data.id;
-        try { localStorage.setItem(DRIVE_LIBRARY_ID_KEY, driveLibraryId); } catch (e) {}
-      });
-  }
-
-  function addDriveRecord(rec) {
-    rec.id = 'g' + Date.now().toString(36) + Math.floor(Math.random() * 1000);
-    rec.addedAt = rec.addedAt || new Date().toISOString();
-    driveLibrary.unshift(rec);
-    return writeDriveLibrary();
-  }
-
-  function driveDeleteFile(fileId) {
-    return driveApi('DELETE', 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId))
-      .then(function (res) {
-        if (res.status >= 400 && res.status !== 404) throw new Error('Could not delete the file from Drive.');
-      });
-  }
-
-  function driveRecordToGame(rec) {
-    return {
-      id: 'drive-' + rec.id,
-      title: rec.title,
-      system: rec.system,
-      // v1.4.13: a stored Mupen choice from before the drop resolves
-      // to Parallel — N64 always uses Parallel now.
-      core: rec.core === 'mupen64plus_next' ? 'parallel_n64' : rec.core,
-      author: 'You',
-      source: 'synced',
-      romUrl: rec.source === 'url' ? rec.romUrl : null,
-      storagePath: rec.source === 'upload' ? rec.fileId : null,
-      // v1.4.16: the unpacked files the tablet synced for the TV
-      // ({ name, size, fileId } per file) and the play file's name.
-      // Null when the tablet has not prepared this game yet.
-      unpackedFiles: rec.unpackedFiles || null,
-      unpackedMain: rec.unpackedMain || null,
-      addedAt: rec.addedAt
-    };
-  }
-
-  function syncLibrary() {
-    if (!syncConfigured || !currentUser) return Promise.resolve();
-    return ensureDriveFolder().then(function () {
-      return readDriveLibrary();
-    }).then(function (records) {
-      driveLibrary = records || [];
-      syncedGames = driveLibrary.map(driveRecordToGame);
-      renderList();
-      announce('Library synced. ' + syncedGames.length + ' synced games.');
-    }).catch(function (err) {
-      announce('Sync did not work: ' + (err && err.message ? err.message : 'unknown error'));
-    });
-  }
-
-  function refreshSession() {
-    if (!syncConfigured) return Promise.resolve();
-    if (!driveAccessToken && !driveRefreshToken) return Promise.resolve();
-    return ensureDriveToken().then(function () {
-      return driveAbout();
-    }).then(function () {
-      updateSyncStatus();
-      updateAccountStatus();
-      if (currentUser) return syncLibrary().then(function () { return migrateFromSupabase(); });
-    }).catch(function () {
-      // The saved sign-in is dead: stay signed out quietly. The user
-      // signs in again from the Account screen.
-      clearDriveTokens();
-      currentUser = null;
-      updateSyncStatus();
-      updateAccountStatus();
-    });
-  }
-
-  // ---------- One-time move from the old cloud (Supabase) ----------
-  // Runs once, the first time this version signs in with Google. It
-  // reads the games the old app saved in Supabase (using the sign-in
-  // the old app left on this device), downloads each file, uploads it
-  // to Drive, and writes the Drive library. A game already moved is
-  // never moved twice. Any failure is spoken plainly and the move is
-  // tried again next sign-in — it never blocks signing in or playing.
-  function migrateFromSupabase() {
-    try {
-      if (localStorage.getItem(DRIVE_MIGRATED_KEY)) return Promise.resolve();
-    } catch (e) { return Promise.resolve(); }
-    if (!window.SUPABASE_URL || !window.SUPABASE_ANON_KEY) {
-      try { localStorage.setItem(DRIVE_MIGRATED_KEY, '1'); } catch (e) {}
-      return Promise.resolve();
-    }
-    var sess = readOldSupabaseSession();
-    if (!sess || !sess.access_token || !sess.user || !sess.user.id) {
-      // Never signed in to the old cloud on this device: nothing to move.
-      try { localStorage.setItem(DRIVE_MIGRATED_KEY, '1'); } catch (e) {}
-      return Promise.resolve();
-    }
-    announce('Moving your games from the old cloud to Google Drive.');
-    return listOldSupabaseGames(sess).then(function (rows) {
-      if (!rows || !rows.length) {
-        try { localStorage.setItem(DRIVE_MIGRATED_KEY, '1'); } catch (e) {}
-        return;
-      }
-      var chain = Promise.resolve();
-      var moved = 0;
-      rows.forEach(function (row) {
-        chain = chain.then(function () {
-          return moveOneOldGame(sess, row).then(function (ok) { if (ok) moved++; });
-        });
-      });
-      return chain.then(function () {
-        if (moved === rows.length) {
-          try { localStorage.setItem(DRIVE_MIGRATED_KEY, '1'); } catch (e) {}
-        }
-        if (moved) {
-          announce('Moved ' + moved + (moved === 1 ? ' game' : ' games') + ' from the old cloud to Google Drive.');
-          return syncLibrary();
-        }
-        announce('The old cloud games could not be moved yet. They will be tried again next time you sign in.');
-      });
-    }).catch(function (err) {
-      announce('Could not move your old cloud games yet: ' + plainErrorReason(err) + ' They will be tried again next time you sign in.');
-    });
-  }
-
-  function readOldSupabaseSession() {
-    try {
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (k && k.indexOf('sb-') === 0 && k.indexOf('-auth-token') !== -1) {
-          return JSON.parse(localStorage.getItem(k) || 'null');
-        }
-      }
-    } catch (e) {}
-    return null;
-  }
-
-  function oldSupabaseXhr(method, url, token, body, contentType, responseType) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open(method, url);
-      xhr.setRequestHeader('apikey', window.SUPABASE_ANON_KEY);
-      xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-      if (contentType) xhr.setRequestHeader('Content-Type', contentType);
-      if (responseType) xhr.responseType = responseType;
-      xhr.onload = function () { resolve({ status: xhr.status, text: xhr.responseText, blob: xhr.response }); };
-      xhr.onerror = function () { reject(new Error('Network error. Check your Wi-Fi and try again.')); };
-      xhr.send(body || null);
-    });
-  }
-
-  function refreshOldSupabaseToken(sess) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open('POST', window.SUPABASE_URL + '/auth/v1/token?grant_type=refresh_token');
-      xhr.setRequestHeader('apikey', window.SUPABASE_ANON_KEY);
-      xhr.setRequestHeader('Content-Type', 'application/json');
-      xhr.onload = function () {
-        var data = {};
-        try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-        if (xhr.status >= 400 || !data.access_token) { reject(new Error('Your old cloud sign-in expired.')); return; }
-        sess.access_token = data.access_token;
-        if (data.refresh_token) sess.refresh_token = data.refresh_token;
-        resolve();
-      };
-      xhr.onerror = function () { reject(new Error('Network error. Check your Wi-Fi and try again.')); };
-      xhr.send(JSON.stringify({ refresh_token: sess.refresh_token }));
-    });
-  }
-
-  function listOldSupabaseGames(sess) {
-    var url = window.SUPABASE_URL + '/rest/v1/game_library?user_id=eq.' + encodeURIComponent(sess.user.id) +
-      '&order=added_at.desc&select=*';
-    function parseList(res) {
-      if (res.status >= 400) throw new Error('Could not read the old cloud library, status ' + res.status + '.');
-      try { return JSON.parse(res.text || '[]'); } catch (e) { return []; }
-    }
-    return oldSupabaseXhr('GET', url, sess.access_token).then(function (res) {
-      if (res.status === 401 && sess.refresh_token) {
-        return refreshOldSupabaseToken(sess).then(function () {
-          return oldSupabaseXhr('GET', url, sess.access_token);
-        }).then(parseList);
-      }
-      return parseList(res);
-    });
-  }
-
-  function moveOneOldGame(sess, row) {
-    // v1.4.13: a stored Mupen choice from before the drop resolves
-    // to Parallel — N64 always uses Parallel now.
-    if (row.system === 'n64' && row.core === 'mupen64plus_next') row.core = 'parallel_n64';
-    // Already moved? Same title + system already in the Drive library.
-    for (var i = 0; i < driveLibrary.length; i++) {
-      if (driveLibrary[i].title === row.title && driveLibrary[i].system === row.system) return Promise.resolve(false);
-    }
-    if (row.source === 'url') {
-      return addDriveRecord({
-        title: row.title, system: row.system, core: row.core,
-        source: 'url', romUrl: row.rom_url, fileId: null, addedAt: row.added_at
-      }).then(function () { return true; }).catch(function () { return false; });
-    }
-    var path = row.rom_url;
-    var fileName = path.split('/').pop() || ('game-' + Date.now());
-    var url = window.SUPABASE_URL + '/storage/v1/object/roms/' +
-      path.split('/').map(function (s) { return encodeURIComponent(s); }).join('/');
-    return oldSupabaseXhr('GET', url, sess.access_token, null, null, 'blob').then(function (res) {
-      if (res.status >= 400 || !res.blob) throw new Error('Could not download ' + row.title + ' from the old cloud.');
-      return uploadWithProgress(fileName, res.blob, row.title, function () {});
-    }).then(function (fileId) {
-      return addDriveRecord({
-        title: row.title, system: row.system, core: row.core,
-        source: 'upload', romUrl: null, fileId: fileId, addedAt: row.added_at
-      });
-    }).then(function () { return true; }).catch(function (err) {
-      announce('Could not move ' + row.title + ': ' + plainErrorReason(err));
-      return false;
-    });
-  }
-
-  // ---------- Add a game ----------
-
-  // ---------- Upload / download a game file (Google Drive) ----------
-
-  // Upload a file to the Lynxos Retro folder in Drive with real
-  // progress. One multipart POST (Drive takes files up to 5 TB, so
-  // there is no size cap here any more). onProgress gets 0-100.
-  // Fails loudly if nothing moves for 60 s. Resolves the Drive file id.
-  // How much of a file goes up in one piece. Must stay a multiple of
-  // 256 KB: Google only accepts piece sizes that divide evenly, except
-  // for the last piece.
-  var RESUMABLE_CHUNK = 8 * 1024 * 1024;
-
-  // The upload currently running from the Add screen, if any — so the
-  // Back button can stop it instead of leaving it running behind the
-  // library. Only one add runs at a time.
-  var activeUpload = null;
-
-  function cancelActiveUpload() {
-    if (activeUpload) activeUpload.cancel();
-    activeUpload = null;
-  }
-
-  // "Range: bytes=0-123" -> 123, the last byte Google confirmed. -1
-  // when the header is missing or unreadable.
-  function rangeLastByte(xhr) {
-    var range = null;
-    try { range = xhr.getResponseHeader('Range'); } catch (e) {}
-    if (!range) return -1;
-    var m = /bytes=\d+-(\d+)/.exec(range);
-    return m ? parseInt(m[1], 10) : -1;
-  }
-
-  // "Content-Range: bytes 0-99/500" -> { end: 99, total: 500 }.
-  // Null when the header is missing or unreadable.
-  function contentRangeInfo(xhr) {
-    var header = null;
-    try { header = xhr.getResponseHeader('Content-Range'); } catch (e) {}
-    if (!header) return null;
-    var m = /bytes (\d+)-(\d+)\/(\d+)/.exec(header);
-    if (!m) return null;
-    return { start: parseInt(m[1], 10), end: parseInt(m[2], 10), total: parseInt(m[3], 10) };
-  }
-
-  // Upload a file to Drive. Same inputs and outputs as before — the
-  // Add screen, the old-cloud migration, and the native export all
-  // call it the same way — but the file now goes up in pieces through
-  // Google's resumable-upload protocol instead of one giant request:
-  // open a session, send 8 MB pieces, Google confirms each piece.
-  // When the connection drops or nothing moves for a minute, the
-  // upload PAUSES: it says so out loud, waits, then asks Google how
-  // much arrived and picks up exactly from there. A piece already
-  // sent is never sent twice. If the session cannot be opened (an
-  // older WebView that hides the session address), it falls back to
-  // the old single-request upload, so adding a game never gets worse
-  // than it was. onProgress gets 0-100.
-  function uploadWithProgress(fileName, file, title, onProgress) {
-    return ensureDriveFolder().then(function () {
-      return ensureDriveToken();
-    }).then(function () {
-      return openUploadSession(fileName, file);
-    }).then(function (sessionUri) {
-      if (!sessionUri) return uploadSingleShot(fileName, file, title, onProgress);
-      return uploadResumable(sessionUri, fileName, file, title, onProgress);
-    });
-  }
-
-
-  // Open a resumable-upload session. Resolves the session address, or
-  // null when the address cannot be read (fallback trigger). Rejects
-  // for a real failure such as the sign-in being gone.
-  function openUploadSession(fileName, file) {
-    return new Promise(function (resolve, reject) {
-      var xhr = new XMLHttpRequest();
-      xhr.open('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable');
-      xhr.setRequestHeader('Authorization', 'Bearer ' + driveAccessToken);
-      xhr.setRequestHeader('Content-Type', 'application/json; charset=UTF-8');
-      xhr.setRequestHeader('X-Upload-Content-Type', file.type || 'application/octet-stream');
-      xhr.setRequestHeader('X-Upload-Content-Length', String(file.size));
-      xhr.onload = function () {
-        if (xhr.status >= 200 && xhr.status < 300) {
-          var loc = null;
-          try { loc = xhr.getResponseHeader('Location'); } catch (e) {}
-          resolve(loc || null);
-        } else if (xhr.status === 401) {
-          driveAccessToken = null;
-          driveTokenExpiry = 0;
-          ensureDriveToken().then(function () {
-            return openUploadSession(fileName, file);
-          }).then(resolve, reject);
-        } else {
-          var data = {};
-          try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-          reject(new Error((data.error && data.error.message) || ('Cloud upload failed, status ' + xhr.status + '.')));
-        }
-      };
-      xhr.onerror = function () { reject(new Error('Network error while uploading. Check your connection and try again.')); };
-      xhr.send(JSON.stringify({ name: fileName, parents: [driveFolderId] }));
-    });
-  }
-
-  // Send the file piece by piece to an open session. Pauses on any
-  // drop or stall and resumes from the last piece Google confirmed.
-  // Kept as the Blob entry point: it wraps the Blob as a pull
-  // source and hands off to uploadResumableSource, which is the
-  // real loop. Behaviour for Blob callers is unchanged.
-  function uploadResumable(sessionUri, fileName, file, title, onProgress) {
-    return uploadResumableSource(sessionUri, fileName, {
-      size: file.size,
-      type: file.type || 'application/octet-stream',
-      getPiece: function (start, end) { return Promise.resolve(file.slice(start, end)); }
-    }, title, onProgress);
-  }
-
-  // The resumable-upload loop, fed by a pull source
-  // { size, type, getPiece(start, end) -> Promise<Blob>,
-  // onActivity }: getPiece is async, so a streaming source can wait
-  // for bytes that have not arrived yet, while a Blob source
-  // answers at once. Pieces stay sequential — one in flight — so a
-  // resume can only ever rewind into the piece just sent, which a
-  // streaming source keeps for exactly that.
-  function uploadResumableSource(sessionUri, fileName, source, title, onProgress) {
-    return new Promise(function (resolve, reject) {
-      var total = source.size;
-      var confirmed = 0; // bytes Google has confirmed receiving
-      var lastMilestone = 0;
-      var paused = false;
-      var cancelled = false;
-      var sessionGone = false;
-      var currentXhr = null;
-      var retryTimer = null;
-      var stallTimer = null;
-      var lastMove = Date.now();
-      // v1.5.0: a streaming source reports activity as bytes arrive,
-      // so a slow extraction does not look like a stalled upload.
-      if (source && typeof source === 'object') {
-        try { source.onActivity = function () { lastMove = Date.now(); }; } catch (e) {}
-      }
-      var authTries = 0;
-      var rejectFn = reject;
-
-      var handle = {
-        cancel: function () {
-          cancelled = true;
-          if (retryTimer) clearTimeout(retryTimer);
-          if (stallTimer) clearInterval(stallTimer);
-          if (currentXhr) { try { currentXhr.abort(); } catch (e) {} }
-          rejectFn(new Error('Upload cancelled.'));
-        }
-      };
-      activeUpload = handle;
-
-      function finish() {
-        if (stallTimer) clearInterval(stallTimer);
-        if (retryTimer) clearTimeout(retryTimer);
-        if (activeUpload === handle) activeUpload = null;
-      }
-      function finishOk(id) { finish(); resolve(id); }
-      function finishErr(err) { finish(); reject(err); }
-
-      function report(loaded) {
-        if (!total) return;
-        var percent = Math.min(100, Math.round((confirmed + loaded) * 100 / total));
-        onProgress(percent);
-        var milestone = Math.floor(percent / 25) * 25;
-        if (milestone > lastMilestone && milestone < 100) {
-          lastMilestone = milestone;
-          announce('Uploading ' + title + ', ' + milestone + ' percent.');
-        }
-      }
-
-      function pause() {
-        if (paused || cancelled) return;
-        paused = true;
-        if (currentXhr) { try { currentXhr.abort(); } catch (e) {} currentXhr = null; }
-        announce('Upload paused. The connection dropped. It will pick up where it stopped when the connection is back.');
-        scheduleRetry(20000);
-      }
-
-      function scheduleRetry(delay) {
-        if (cancelled) return;
-        if (retryTimer) clearTimeout(retryTimer);
-        retryTimer = setTimeout(tryResume, delay);
-      }
-
-      // Ask Google how much of the file it already has. Resolves
-      // { done, id, confirmed }. A lost reply to the last piece is how
-      // Google can hold MORE than we think — the answer here is always
-      // the truth.
-      function queryUploadStatus(retried) {
-        return new Promise(function (resolveStatus, rejectStatus) {
-          var xhr = new XMLHttpRequest();
-          xhr.open('PUT', sessionUri);
-          xhr.setRequestHeader('Content-Range', 'bytes */' + total);
-          xhr.onload = function () {
-            if (xhr.status === 200 || xhr.status === 201) {
-              var data = {};
-              try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-              resolveStatus({ done: true, id: data.id || null, confirmed: total });
-            } else if (xhr.status === 308) {
-              var last = rangeLastByte(xhr);
-              resolveStatus({ done: false, id: null, confirmed: last >= 0 ? last + 1 : confirmed });
-            } else if (xhr.status === 401 && !retried) {
-              driveAccessToken = null;
-              driveTokenExpiry = 0;
-              ensureDriveToken().then(function () {
-                queryUploadStatus(true).then(resolveStatus, rejectStatus);
-              }, rejectStatus);
-            } else if (xhr.status === 404 || xhr.status === 410) {
-              rejectStatus(new Error('session-gone'));
-            } else {
-              rejectStatus(new Error('status ' + xhr.status));
-            }
-          };
-          xhr.onerror = function () { rejectStatus(new Error('Network error while uploading.')); };
-          xhr.send();
-        });
-      }
-
-      function tryResume() {
-        if (cancelled) return;
-        lastMove = Date.now();
-        if (sessionGone) {
-          openUploadSession(fileName, source).then(function (uri) {
-            if (cancelled) return;
-            if (!uri) { finishErr(new Error('The upload session expired. Try adding the game again.')); return; }
-            sessionUri = uri;
-            sessionGone = false;
-            paused = false;
-            announce('Connection is back. Resuming the upload of ' + title + '.');
-            sendChunk();
-          }, function () { if (!cancelled) scheduleRetry(20000); });
-          return;
-        }
-        queryUploadStatus(false).then(function (res) {
-          if (cancelled) return;
-          if (res.done) {
-            if (res.id) { onProgress(100); finishOk(res.id); }
-            else { confirmed = total; sendChunk(); }
-            return;
-          }
-          confirmed = res.confirmed;
-          paused = false;
-          announce('Connection is back. Resuming the upload of ' + title + '.');
-          sendChunk();
-        }, function (err) {
-          if (cancelled) return;
-          if (err && err.message === 'session-gone') {
-            // Sessions live about a week; if this one is gone, start
-            // a fresh one and send the file again from the beginning.
-            sessionGone = true;
-            announce('The upload session expired. Starting the upload of ' + title + ' again from the beginning.');
-            confirmed = 0;
-            lastMilestone = 0;
-            paused = false;
-            scheduleRetry(5000);
-            return;
-          }
-          // Still no connection (or Google is having a moment): wait
-          // and ask again. The upload only ends when the user leaves
-          // the Add screen.
-          scheduleRetry(20000);
-        });
-      }
-
-      function sendChunk() {
-        if (cancelled) return;
-        if (total === 0) { finishErr(new Error('That file is empty.')); return; }
-        if (confirmed >= total) {
-          queryUploadStatus(false).then(function (res) {
-            if (cancelled) return;
-            if (res.done && res.id) { onProgress(100); finishOk(res.id); }
-            else if (res.done) { confirmed = total; sendChunk(); }
-            else { confirmed = res.confirmed; sendChunk(); }
-          }, function () { pause(); });
-          return;
-        }
-        lastMove = Date.now();
-        var end = Math.min(confirmed + (source.chunkSize || RESUMABLE_CHUNK), total);
-        // v1.5.0: the piece is pulled, not sliced — a streaming
-        // source waits here for bytes still being extracted, while a
-        // Blob source answers at once. The rest of the send is
-        // unchanged, inside the pull's callback.
-        source.getPiece(confirmed, end).then(function (piece) {
-          if (cancelled) return;
-          lastMove = Date.now();
-          var xhr = new XMLHttpRequest();
-          currentXhr = xhr;
-          xhr.open('PUT', sessionUri);
-          xhr.setRequestHeader('Content-Type', source.type || 'application/octet-stream');
-        xhr.setRequestHeader('Content-Range', 'bytes ' + confirmed + '-' + (end - 1) + '/' + total);
-        xhr.upload.onprogress = function (e) {
-          lastMove = Date.now();
-          if (!e.lengthComputable) return;
-          report(e.loaded);
-        };
-        xhr.onload = function () {
-          currentXhr = null;
-          if (cancelled) return;
-          if (xhr.status === 200 || xhr.status === 201) {
-            authTries = 0;
-            var data = {};
-            try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-            if (data.id) { onProgress(100); finishOk(data.id); }
-            else finishErr(new Error('Cloud upload failed, status ' + xhr.status + '.'));
-          } else if (xhr.status === 308) {
-            authTries = 0;
-            var last = rangeLastByte(xhr);
-            // A 308 means Google got the whole piece; the Range header
-            // only refines how far along it is.
-            confirmed = last >= confirmed ? last + 1 : end;
-            report(0);
-            sendChunk();
-          } else if (xhr.status === 401) {
-            if (authTries++ >= 1) { pause(); return; }
-            driveAccessToken = null;
-            driveTokenExpiry = 0;
-            ensureDriveToken().then(function () { if (!cancelled) sendChunk(); }, function () { pause(); });
-          } else if (xhr.status >= 500) {
-            pause(); // Google blipped: wait and pick up where it stopped.
-          } else {
-            var detail = {};
-            try { detail = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-            finishErr(new Error((detail.error && detail.error.message) || ('Cloud upload failed, status ' + xhr.status + '.')));
-          }
-        };
-          xhr.onerror = function () { currentXhr = null; if (!cancelled) pause(); };
-          xhr.ontimeout = function () { currentXhr = null; if (!cancelled) pause(); };
-          xhr.timeout = 0;
-          xhr.send(piece);
-        }, function (err) { if (!cancelled) finishErr(err); });
-      }
-
-      stallTimer = setInterval(function () {
-        if (cancelled || paused) return;
-        if (Date.now() - lastMove > 60000) pause();
-      }, 5000);
-      sendChunk();
-    });
-  }
-
-  // The old single-request upload, kept only as the fallback when a
-  // resumable session cannot be opened. Unchanged behavior: one
-  // multipart POST of the whole file, failing loudly on a stall.
-  function uploadSingleShot(fileName, file, title, onProgress) {
-    return ensureDriveFolder().then(function () {
-      return ensureDriveToken();
-    }).then(function () {
-      return new Promise(function (resolve, reject) {
-        var boundary = 'lynxos-retro-' + Date.now();
-        var meta = JSON.stringify({ name: fileName, parents: [driveFolderId] });
-        var head = '--' + boundary + '\r\n' +
-          'Content-Type: application/json; charset=UTF-8\r\n\r\n' + meta + '\r\n' +
-          '--' + boundary + '\r\n' +
-          'Content-Type: ' + (file.type || 'application/octet-stream') + '\r\n\r\n';
-        var tail = '\r\n--' + boundary + '--';
-        var body = new Blob([head, file, tail], { type: 'multipart/related; boundary=' + boundary });
-        var xhr = new XMLHttpRequest();
-        var lastMove = Date.now();
-        var lastMilestone = 0;
-        var stallTimer = setInterval(function () {
-          if (Date.now() - lastMove > 60000) {
-            clearInterval(stallTimer);
-            try { xhr.abort(); } catch (e) {}
-            reject(new Error('Upload seems stuck: nothing went up for a minute. Check your connection and try again.'));
-          }
-        }, 5000);
-        xhr.open('POST', 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart');
-        xhr.setRequestHeader('Authorization', 'Bearer ' + driveAccessToken);
-        xhr.setRequestHeader('Content-Type', 'multipart/related; boundary=' + boundary);
-        xhr.upload.onprogress = function (e) {
-          lastMove = Date.now();
-          if (!e.lengthComputable) return;
-          var percent = Math.min(100, Math.round(e.loaded * 100 / e.total));
-          onProgress(percent);
-          var milestone = Math.floor(percent / 25) * 25;
-          if (milestone > lastMilestone && milestone < 100) {
-            lastMilestone = milestone;
-            announce('Uploading ' + title + ', ' + milestone + ' percent.');
-          }
-        };
-        xhr.onload = function () {
-          clearInterval(stallTimer);
-          var data = {};
-          try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
-          if (xhr.status >= 200 && xhr.status < 300 && data.id) { onProgress(100); resolve(data.id); }
-          else {
-            var detail = (data.error && data.error.message) || '';
-            reject(new Error(detail || ('Cloud upload failed, status ' + xhr.status + '.')));
-          }
-        };
-        xhr.onerror = function () {
-          clearInterval(stallTimer);
-          reject(new Error('Network error while uploading. Check your connection and try again.'));
-        };
-        xhr.ontimeout = function () {
-          clearInterval(stallTimer);
-          reject(new Error('Upload timed out. Check your connection and try again.'));
-        };
-        xhr.timeout = 0; // No overall cap: a slow upload can take as
-        // long as it needs while it is moving. The 60-second stall
-        // check above is what catches a dead connection, so a stuck
-        // upload still fails loudly instead of hanging forever.
-        xhr.send(body);
-      });
-    });
-  }
-
-  // Download a game file from Drive with real progress. Same inputs
-  // and outputs as before, but the download now asks for only the
-  // bytes it does not have yet: if the connection drops or nothing
-  // comes down for a minute, it pauses, says so out loud, and waits —
-  // then resumes from the last byte that arrived. A part already
-  // downloaded is never downloaded twice. onProgress gets 0-100.
-  // Resolves the whole file as one Blob.
-  function downloadWithProgress(fileId, title, onProgress) {
-    return ensureDriveToken().then(function () {
-      // The file's size up front, so the download knows when it is
-      // done even if a reply hides its byte-range header.
-      return driveApi('GET', 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=size').then(function (res) {
-        var data = {};
-        try { data = JSON.parse(res.text || '{}'); } catch (e) {}
-        return data.size ? parseInt(data.size, 10) : 0;
-      }, function () { return 0; });
-    }).then(function (knownTotal) {
-      return new Promise(function (resolve, reject) {
-        var parts = [];
-        var have = 0; // bytes already downloaded
-        var total = knownTotal || 0;
-        var lastMilestone = 0;
-        var paused = false;
-        var currentXhr = null;
-        var retryTimer = null;
-        var stallTimer = null;
-        var lastMove = Date.now();
-        var pausedSince = 0;
-        var tokenRefreshed = false;
-
-        function finish() {
-          if (stallTimer) clearInterval(stallTimer);
-          if (retryTimer) clearTimeout(retryTimer);
-        }
-        function finishOk(blob) { finish(); onProgress(100); announce('Downloaded ' + title + '.'); resolve(blob); }
-        function finishErr(err) { finish(); reject(err); }
-
-        function report(loaded) {
-          if (!total) return;
-          var percent = Math.min(100, Math.round((have + loaded) * 100 / total));
-          onProgress(percent);
-          var milestone = Math.floor(percent / 25) * 25;
-          if (milestone > lastMilestone && milestone < 100) {
-            lastMilestone = milestone;
-            announce('Downloading ' + title + ', ' + milestone + ' percent.');
-          }
-        }
-
-        function pause() {
-          if (paused) return;
-          paused = true;
-          pausedSince = Date.now();
-          if (currentXhr) { try { currentXhr.abort(); } catch (e) {} currentXhr = null; }
-          announce('Download paused. The connection dropped. It will pick up where it stopped when the connection is back.');
-          scheduleRetry(20000);
-        }
-
-        function scheduleRetry(delay) {
-          if (retryTimer) clearTimeout(retryTimer);
-          retryTimer = setTimeout(function () {
-            // After half an hour with no connection at all, fail
-            // loudly instead of waiting forever.
-            if (Date.now() - pausedSince > 1800000) {
-              finishErr(new Error('The connection never came back. Try again when your connection is back.'));
-              return;
-            }
-            fetchRange();
-          }, delay);
-        }
-
-        function fetchRange() {
-          lastMove = Date.now();
-          paused = false;
-          var xhr = new XMLHttpRequest();
-          xhr.responseType = 'blob';
-          currentXhr = xhr;
-          xhr.open('GET', 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media');
-          xhr.setRequestHeader('Authorization', 'Bearer ' + driveAccessToken);
-          if (have > 0) xhr.setRequestHeader('Range', 'bytes=' + have + '-');
-          xhr.onprogress = function (e) {
-            lastMove = Date.now();
-            if (!e.lengthComputable) return;
-            report(e.loaded);
-          };
-          xhr.onload = function () {
-            currentXhr = null;
-            if (xhr.status === 401 && !tokenRefreshed) {
-              tokenRefreshed = true;
-              driveAccessToken = null;
-              driveTokenExpiry = 0;
-              ensureDriveToken().then(function () { fetchRange(); }, function () { pause(); });
-              return;
-            }
-            if (xhr.status === 206) {
-              tokenRefreshed = false;
-              var info = contentRangeInfo(xhr);
-              if (info && info.total) total = info.total;
-              var size = xhr.response ? xhr.response.size : 0;
-              if (xhr.response) parts.push(xhr.response);
-              have = info ? info.end + 1 : have + size;
-              if (total && have >= total) { finishOk(new Blob(parts)); return; }
-              fetchRange();
-              return;
-            }
-            if (xhr.status >= 200 && xhr.status < 300) {
-              // The server ignored the Range header and sent the whole
-              // file: take this copy from the top.
-              tokenRefreshed = false;
-              var fullSize = xhr.response ? xhr.response.size : 0;
-              if (have > 0) { parts = []; have = 0; }
-              if (xhr.response) parts.push(xhr.response);
-              if (!total) total = fullSize;
-              if (fullSize === 0) { finishOk(new Blob(parts)); return; }
-              if (total && fullSize >= total) { finishOk(new Blob(parts)); return; }
-              have = fullSize;
-              fetchRange();
-              return;
-            }
-            if (xhr.status === 416) {
-              // Asked past the end of the file: we already have it all.
-              finishOk(new Blob(parts));
-              return;
-            }
-            if (xhr.status >= 500) { pause(); return; }
-            finishErr(new Error('Cloud download failed, status ' + xhr.status + '.'));
-          };
-          xhr.onerror = function () { currentXhr = null; pause(); };
-          xhr.ontimeout = function () { currentXhr = null; pause(); };
-          xhr.timeout = 0;
-          if (have === 0 && parts.length === 0) announce('Downloading ' + title + ', 0 percent.');
-          xhr.send();
-        }
-
-        stallTimer = setInterval(function () {
-          if (paused) return;
-          if (Date.now() - lastMove > 60000) pause();
-        }, 5000);
-        fetchRange();
-      });
-    });
-  }
 
   function addGame() {
     var title = $('addTitle').value.trim();
@@ -3733,44 +2451,8 @@
     var core = systemCore(system);
     setStatus(status, 'Adding ' + title + '…', '');
 
-    if (file && currentUser) {
-      // Signed in: upload the file to Google Drive, then save it in
-      // the Drive library. The progress bar fills as the file goes
-      // up, and a dropped connection pauses the upload instead of
-      // killing it — it picks up where it stopped when the
-      // connection is back.
-      var fileName = Date.now() + '-' + file.name;
-      showAddProgress(true);
-      setAddProgress(0, title);
-      setStatus(status, 'Uploading ' + title + ', 0 percent.', '');
-      announce('Uploading ' + title + ', 0 percent.');
-      var rec = {
-        title: title, system: system, core: core,
-        source: 'upload', fileId: null, romUrl: null
-      };
-      uploadWithProgress(fileName, file, title, function (percent) {
-        setAddProgress(percent, title);
-      }).then(function (fileId) {
-        showAddProgress(false);
-        rec.fileId = fileId;
-        return addDriveRecord(rec);
-      }).then(function () {
-        setStatus(status, 'Added ' + title + ' to your cloud library.', 'ok');
-        announce('Added ' + title + ' to your cloud library.');
-        announceUrgent('Added ' + title + ' to your cloud library.');
-        syncLibrary().then(function () { showScreen('library'); selectTab(system); });
-      }).catch(function (err) {
-        showAddProgress(false);
-        // Leaving the Add screen on purpose is not a failure: the
-        // upload was cancelled, so stay quiet about it.
-        if (err && err.message === 'Upload cancelled.') return;
-        failAdd(status, title, err);
-      });
-      return;
-    }
-
     if (file) {
-      // Not signed in: keep the file on this device (IndexedDB).
+      // Keep the file on this device (IndexedDB).
       var id = 'local-' + Date.now();
       idbPut(id, file).then(function () {
         localGames.unshift({
@@ -3780,8 +2462,8 @@
         });
         saveLocalGames();
         renderList();
-        setStatus(status, 'Added ' + title + ' on this device only. Sign in to sync it to your TV.', 'ok');
-        announce('Added ' + title + ' on this device only.');
+        setStatus(status, 'Added ' + title + ' on this device.', 'ok');
+        announce('Added ' + title + ' on this device.');
         showScreen('library'); selectTab(system);
       }).catch(function (err) {
         failAdd(status, title, err);
@@ -3789,31 +2471,17 @@
       return;
     }
 
-    // Link only.
-    if (currentUser) {
-      addDriveRecord({
-        title: title, system: system, core: core,
-        source: 'url', romUrl: url, fileId: null
-      }).then(function () {
-        setStatus(status, 'Added ' + title + ' to your cloud library.', 'ok');
-        announce('Added ' + title + ' to your cloud library.');
-        announceUrgent('Added ' + title + ' to your cloud library.');
-        syncLibrary().then(function () { showScreen('library'); selectTab(system); });
-      }).catch(function (err) {
-        failAdd(status, title, err);
-      });
-    } else {
-      localGames.unshift({
-        id: 'local-' + Date.now(), title: title, system: system, core: core,
-        author: 'You', source: 'local', romUrl: url,
-        addedAt: new Date().toISOString()
-      });
-      saveLocalGames();
-      renderList();
-      setStatus(status, 'Added ' + title + ' on this device only. Sign in to sync it to your TV.', 'ok');
-      announce('Added ' + title + ' on this device only.');
-      showScreen('library'); selectTab(system);
-    }
+    // Link only: the link is saved on this device.
+    localGames.unshift({
+      id: 'local-' + Date.now(), title: title, system: system, core: core,
+      author: 'You', source: 'local', romUrl: url,
+      addedAt: new Date().toISOString()
+    });
+    saveLocalGames();
+    renderList();
+    setStatus(status, 'Added ' + title + ' on this device.', 'ok');
+    announce('Added ' + title + ' on this device.');
+    showScreen('library'); selectTab(system);
   }
 
   // ---------- Edit or delete a game ----------
@@ -3868,49 +2536,6 @@
       selectTab(system);
       return;
     }
-    if (game.source === 'synced') {
-      if (!currentUser) {
-        setStatus(status, 'Sign in to change a synced game.', 'error');
-        announce('Sign in to change a synced game.');
-        return;
-      }
-      var recId = String(game.id).replace(/^drive-/, '');
-      var rec = null;
-      for (var i = 0; i < driveLibrary.length; i++) {
-        if (driveLibrary[i].id === recId) { rec = driveLibrary[i]; break; }
-      }
-      if (!rec) {
-        setStatus(status, 'Could not find that game in your cloud library.', 'error');
-        announce('Could not find that game in your cloud library.');
-        return;
-      }
-      var oldSystem = rec.system;
-      rec.title = title;
-      rec.system = system;
-      rec.core = core;
-      // v1.4.16: the unpacked files were extracted for the old
-      // system — a PlayStation set is not a Nintendo 64 game. Drop
-      // them (and their Drive copies) so the tablet prepares the
-      // game again for its new system.
-      if (oldSystem !== system) {
-        var oldUnpacked = rec.unpackedFiles || [];
-        rec.unpackedFiles = null;
-        rec.unpackedMain = null;
-        oldUnpacked.forEach(function (f) {
-          if (!f.fileId) return;
-          idbDelete('cloud:' + f.fileId).catch(function () {});
-          driveDeleteFile(f.fileId).catch(function () {});
-        });
-      }
-      writeDriveLibrary().then(function () {
-        announce('Saved ' + title + '.');
-        syncLibrary().then(function () { showScreen('library'); selectTab(system); });
-      }).catch(function (err) {
-        setStatus(status, 'Could not save: ' + (err && err.message ? err.message : 'unknown error'), 'error');
-        announce('Could not save: ' + (err && err.message ? err.message : 'unknown error'));
-      });
-      return;
-    }
     setStatus(status, 'Games that came with the app cannot be changed.', 'error');
     announce('Games that came with the app cannot be changed.');
   }
@@ -3942,46 +2567,6 @@
       });
       return;
     }
-    if (game.source === 'synced') {
-      if (!currentUser) {
-        setStatus(status, 'Sign in to delete a synced game.', 'error');
-        announce('Sign in to delete a synced game.');
-        return;
-      }
-      var recId = String(game.id).replace(/^drive-/, '');
-      // Drop this game's downloaded copy too, so the cache does not
-      // keep files for games that are gone.
-      if (game.storagePath) idbDelete('cloud:' + game.storagePath).catch(function () {});
-      // And its extracted cache, for the same reason.
-      try { if (window.LynxosRetro && window.LynxosRetro.nativeDeleteCache) window.LynxosRetro.nativeDeleteCache(game.title, game.system); } catch (e) {}
-      // v1.4.16: and the unpacked files it synced for the TV, plus
-      // their downloaded copies. Best effort: a failure here never
-      // blocks the delete itself.
-      var removeUnpacked = Promise.resolve();
-      (game.unpackedFiles || []).forEach(function (f) {
-        if (!f.fileId) return;
-        idbDelete('cloud:' + f.fileId).catch(function () {});
-        removeUnpacked = removeUnpacked.then(function () {
-          return driveDeleteFile(f.fileId).catch(function () {});
-        });
-      });
-      var removeFile = game.storagePath
-        ? driveDeleteFile(game.storagePath)
-        : Promise.resolve();
-      removeFile.then(function () {
-        return removeUnpacked;
-      }).then(function () {
-        driveLibrary = driveLibrary.filter(function (r) { return r.id !== recId; });
-        return writeDriveLibrary();
-      }).then(function () {
-        announce('Deleted ' + game.title + '.');
-        syncLibrary().then(function () { showScreen('library'); });
-      }).catch(function (err) {
-        setStatus(status, 'Could not delete: ' + (err && err.message ? err.message : 'unknown error'), 'error');
-        announce('Could not delete: ' + (err && err.message ? err.message : 'unknown error'));
-      });
-      return;
-    }
     setStatus(status, 'Games that came with the app cannot be deleted.', 'error');
     announce('Games that came with the app cannot be deleted.');
   }
@@ -3993,22 +2578,8 @@
   function goAddGame() {
     setStatus($('addStatus'), '', '');
     $('addChdHint').hidden = true;
-    updateSyncStatus();
     showScreen('add');
     $('addTitle').focus();
-  }
-  function goAccount() {
-    updateAccountStatus();
-    showScreen('account');
-  }
-  function doSync() {
-    if (!syncConfigured) {
-      announce('Cloud sync is not set up yet.');
-    } else if (!currentUser) {
-      announce('Sign in first, then sync.');
-    } else {
-      syncLibrary();
-    }
   }
 
   function init() {
@@ -4024,24 +2595,15 @@
     });
     buildTabs();
     renderList();
-    initDrive();
-    updateSyncStatus();
-    updateAccountStatus();
 
     $('tvMenuBtn').addEventListener('click', openTvMenu);
     $('tvMenuCloseBtn').addEventListener('click', function () { closeTvMenu(true); });
     $('addGameBtn').addEventListener('click', goAddGame);
-    $('addCancelBtn').addEventListener('click', function () { cancelActiveUpload(); showScreen('library'); });
+    $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('addSaveBtn').addEventListener('click', addGame);
     $('editSaveBtn').addEventListener('click', saveEdit);
     $('editDeleteBtn').addEventListener('click', deleteGame);
     $('editCancelBtn').addEventListener('click', function () { showScreen('library'); });
-    $('accountBtn').addEventListener('click', goAccount);
-    $('accountBackBtn').addEventListener('click', function () { showScreen('library'); });
-    $('driveSignInBtn').addEventListener('click', startDriveSignIn);
-    $('driveSignOutBtn').addEventListener('click', signOutDrive);
-    $('driveCancelBtn').addEventListener('click', cancelDriveSignIn);
-    $('syncBtn').addEventListener('click', doSync);
     $('romsFolderBtn').addEventListener('click', pickRomsFolder);
     $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
     $('backBtn').addEventListener('click', function () { location.reload(); });
@@ -4050,10 +2612,6 @@
     // A ROMs folder picked on an earlier launch is rescanned
     // quietly, so games added to it since appear on their own.
     scanRomsFolder(false);
-
-    // Signed in before (tokens saved on this device)? Pick the session
-    // back up, sync the library, and move any old-cloud games over.
-    refreshSession();
 
     announce('Lynxos Retro.');
   }
