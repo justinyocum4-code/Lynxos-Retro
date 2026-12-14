@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.3'
+        default: '2.0.4'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '53'
+        default: '54'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Fixes the PlayStation 2 game crash (signal 11) that happened after the core finished loading: the player''s core thread now runs with a full-size stack, the way the core expects. If a game ever closes again, the message now says the last step and the exact crash location instead of a bare signal number. New: game covers in the library — each game is identified by the serial on its disc and shows its cover art with the title below it, downloaded once and kept on the device. The ROMs folder and play-in-place behaviour are unchanged.'
+        default: 'Game reports now always appear as text on the library screen, not just spoken — and a new Last game report button (next to Rescan folder) shows and reads the last report whenever you want it. The app now checks its own saved copy of a game before playing it: if the copy our app made is the wrong size or does not match the disc, it is removed and a fresh copy is made from your game instead of failing. Library games now sit side by side in a card grid — two across on a phone, more on the tablet and TV. Cover art, the ROMs folder and play-in-place are unchanged.'
 
 jobs:
   build:
@@ -639,6 +639,32 @@ jobs:
                   return new File(new File(a.getFilesDir(), "extracted-games"),
                       safe + "__" + (system == null ? "" : system));
               }
+              /* v2.0.4: the validated extract-once cache copy for a
+                 game, or null — a MainActivity-level twin of the
+                 bridge's validatedCachedFile (main.txt must name the
+                 file with a size AND the file on disk must be
+                 exactly that size), so the outcome paths can ask
+                 "was this game playing from our saved copy?" without
+                 a bridge instance. */
+              private static File cachedCopyFile(MainActivity a, String title, String system) {
+                  try {
+                      if (a == null) return null;
+                      File dir = cacheDirFor(a, title, system);
+                      File rec = new File(dir, "main.txt");
+                      if (!rec.isFile()) return null;
+                      BufferedReader r = new BufferedReader(new FileReader(rec));
+                      String name = null;
+                      long size = -1;
+                      try {
+                          name = r.readLine();
+                          String sizeLine = r.readLine();
+                          if (sizeLine != null) size = Long.parseLong(sizeLine.trim());
+                      } finally { r.close(); }
+                      if (name == null || name.trim().isEmpty() || size <= 0) return null;
+                      File f = new File(dir, name.trim());
+                      return (f.isFile() && f.length() == size) ? f : null;
+                  } catch (Exception e) { return null; }
+              }
               private static void deleteRecursiveStatic(File f) {
                   if (f == null) return;
                   if (f.isDirectory()) {
@@ -717,6 +743,19 @@ jobs:
               private static final String PLAYER_STAGE_KEY = "playerLoadStage";
               private static final String PLAYER_BRIDGE_STEP_KEY = "playerBridgeStep";
               private static final String LAST_CLOSE_KEY = "lastPlayerClose";
+              /* v2.0.4: the last game report (crash report, silent
+                 death, or a reported failure), stored as plain text
+                 the page renders on the library screen and re-reads
+                 from the Last game report entry. The v2.0.3 combined
+                 crash report was only ever SPOKEN plus handed to the
+                 page through the one-shot outcome delivery — when
+                 that delivery's launch marker was stale or already
+                 consumed, no text ever reached the screen and Justin
+                 could not copy the report. This store is the durable
+                 copy: written natively the moment a report is built,
+                 read by the page on every library show, kept until a
+                 newer report replaces it or he dismisses it. */
+              private static final String LAST_REPORT_KEY = "lastGameReport";
               /* Crash recorder (v1.4.9): the native bridge writes a
                  crash report to filesDir/n64-crash.txt when the N64
                  player dies in native code. The file is never
@@ -804,8 +843,23 @@ jobs:
                           display += " (" + ("mupen".equals(core) ? "Mupen" : "Parallel") + ")";
                       }
                       String record = display + " — " + title + " — closed unexpectedly. " + reason + " " + when;
+                      /* v2.0.4: the same record is also the stored
+                         game report — this one the page actually
+                         reads (see LAST_REPORT_KEY). */
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(LAST_CLOSE_KEY, record).commit();
+                          .putString(LAST_CLOSE_KEY, record)
+                          .putString(LAST_REPORT_KEY, record).commit();
+                  } catch (Exception ignored) {}
+              }
+              /* v2.0.4: store a game report as the durable,
+                 page-readable text (see LAST_REPORT_KEY). commit(),
+                 not apply() — a report built moments before a
+                 process death must survive it. */
+              private void storeGameReport(String text) {
+                  if (text == null || text.isEmpty()) return;
+                  try {
+                      getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(LAST_REPORT_KEY, text).commit();
                   } catch (Exception ignored) {}
               }
               private static String escapeJs(String s) {
@@ -838,6 +892,34 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().remove(LAST_CLOSE_KEY).apply();
                       } catch (Exception ignored) {}
+                  }
+                  /* v2.0.4: the stored game report (see
+                     LAST_REPORT_KEY). The page reads it on load and
+                     on every library show and renders it as the
+                     library's report line — the durable text copy
+                     the v2.0.3 report never had. Dismissing removes
+                     it; a newer report replaces it. */
+                  @JavascriptInterface
+                  public String getLastGameReport() {
+                      try {
+                          String v = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(LAST_REPORT_KEY, "");
+                          return v == null ? "" : v;
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastGameReport() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().remove(LAST_REPORT_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+                  /* The page records the exact outcome text it
+                     displayed, so a reported failure (which reaches
+                     the page through the one-shot outcome delivery,
+                     not the native report builders) is stored in
+                     the same durable place. */
+                  @JavascriptInterface
+                  public void recordGameReport(String text) {
+                      MainActivity.this.storeGameReport(text);
                   }
                   /* Crash recorder (v1.4.9): the page shows the last
                      native crash report on the library screen, next
@@ -1494,6 +1576,85 @@ jobs:
                       try { deleteRecursive(extractCacheDir(title, system)); } catch (Exception ignored) {}
                   }
 
+                  /* v2.0.4: the byte size of our validated cached
+                     copy of a game, for the page to compare against
+                     the size recorded in the library when the game
+                     was added — two independent witnesses: main.txt
+                     is written from the copy itself, so it can
+                     ratify a damaged copy; the library's size came
+                     from his file at add time. Returns the size
+                     only for a single-file cache (the main file is
+                     the whole game, named "<title>.bin"); -2 for a
+                     multi-file cache (main.txt names one file of a
+                     set — not comparable to the game's size); -1
+                     when there is no validated cache. */
+                  @JavascriptInterface
+                  public long nativeCachedSize(String title, String system) {
+                      try {
+                          File dir = extractCacheDir(title, system);
+                          File f = validatedCachedFile(dir);
+                          if (f == null) return -1;
+                          String safe = title == null ? "" : title.replaceAll("[^A-Za-z0-9._-]", "_");
+                          if (safe.isEmpty()) safe = "game";
+                          if (!f.getName().equals(safe + ".bin")) return -2;
+                          return f.length();
+                      } catch (Exception e) { return -1; }
+                  }
+
+                  /* v2.0.4: check our cached copy of a disc against
+                     the disc image's OWN structure — for library
+                     entries too old to carry a recorded size
+                     (pre-v2.0.4 adds), where the copy is the only
+                     thing left to check. Reads the ISO9660 primary
+                     volume descriptor out of the cached main file
+                     (a .cue resolves to its data file first): the
+                     descriptor declares how many blocks the disc
+                     holds, so the copy's true length is blocks ×
+                     the layout's sector size. Returns
+                     "ok:<expected>" when the copy is exactly that
+                     long, "bad:<expected>:<actual>" when it is
+                     not, and "unknown" when the copy is not an
+                     ISO9660 image we can check (compressed formats
+                     — .chd/.cso/.isz — prove nothing either way
+                     and are never condemned by this check). This
+                     validates OUR copy against the disc it claims
+                     to be — never his original file, which is not
+                     on this path at all. */
+                  @JavascriptInterface
+                  public String nativeCheckCachedDisc(String title, String system) {
+                      RandomAccessFile in = null;
+                      try {
+                          File dir = extractCacheDir(title, system);
+                          String[] parts = readMainFileParts(dir);
+                          if (parts == null) return "unknown";
+                          File f = new File(dir, parts[0]);
+                          if (!f.isFile() || f.length() <= 0) return "unknown";
+                          if (f.getName().toLowerCase(Locale.US).endsWith(".cue")) {
+                              File data = cueDataFile(f);
+                              if (data == null) return "unknown";
+                              f = data;
+                          }
+                          int[][] layouts = { {2048, 0}, {2352, 16}, {2352, 24}, {2336, 8} };
+                          in = new RandomAccessFile(f, "r");
+                          for (int i = 0; i < layouts.length; i++) {
+                              byte[] pvd = readSectorData(in, 16, layouts[i][0], layouts[i][1]);
+                              if (pvd == null || (pvd[0] & 0xFF) != 1) continue;
+                              if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1') continue;
+                              long blocks = le32(pvd, 80);
+                              if (blocks <= 0) continue;
+                              long expected = blocks * (long) layouts[i][0];
+                              return f.length() == expected
+                                  ? "ok:" + expected
+                                  : "bad:" + expected + ":" + f.length();
+                          }
+                          return "unknown";
+                      } catch (Exception e) {
+                          return "unknown";
+                      } finally {
+                          try { if (in != null) in.close(); } catch (Exception ignored) {}
+                      }
+                  }
+
                   /* ---------- ROMs folder + play in place (v2.0.1) ----------
                      The Lemuroid model Justin asked for: pick ONE
                      folder once; the app scans it and lists every
@@ -1848,13 +2009,14 @@ jobs:
                      the page through window.__directPlayResult. */
                   @JavascriptInterface
                   public String playFolderGame(final String title, final String docUriStr,
-                                               final String supportJson) {
+                                               final String supportJson, final long expectedSize) {
                       new Thread(new Runnable() {
-                          @Override public void run() { doPlayFolderGame(title, docUriStr, supportJson); }
+                          @Override public void run() { doPlayFolderGame(title, docUriStr, supportJson, expectedSize); }
                       }).start();
                       return "ok";
                   }
-                  private void doPlayFolderGame(String title, String docUriStr, String supportJson) {
+                  private void doPlayFolderGame(String title, String docUriStr, String supportJson,
+                                                long expectedSize) {
                       try {
                           Uri docUri = Uri.parse(docUriStr);
                           String name = queryDisplayName(docUri);
@@ -1874,6 +2036,18 @@ jobs:
                              replaced game in the folder is never
                              shadowed by a stale copy.) */
                           File cached = validatedCachedFile(extractCacheDir(title, "ps2"));
+                          /* v2.0.4: validatedCachedFile only proves
+                             the copy matches its own record — the
+                             record is written from the copy itself.
+                             The folder scan recorded HIS file's true
+                             size; a copy that disagrees with it is
+                             our damaged copy, so drop it and let
+                             route B/C below make a fresh one. */
+                          if (cached != null && expectedSize > 0 && cached.length() != expectedSize) {
+                              deleteRecursive(extractCacheDir(title, "ps2"));
+                              MainActivity.this.announceSpoken("The saved copy our app made of " + title + " was damaged, so it is being made again.");
+                              cached = null;
+                          }
                           if (cached != null) {
                               launchDirectGame(title, cached);
                               directPlayResult(true, "");
@@ -1964,11 +2138,23 @@ jobs:
                      anything else means no copy exists and the
                      page falls back to its normal flow. */
                   @JavascriptInterface
-                  public String playLocalFile(String title, String fileName) {
+                  public String playLocalFile(String title, String fileName, long expectedSize) {
                       try {
                           if (fileName == null || fileName.isEmpty()) return "missing";
                           File f = new File(new File(getFilesDir(), "local-games"), safeFileName(fileName));
                           if (!f.isFile() || f.length() <= 0) return "missing";
+                          /* v2.0.4: the keeper copy is OUR copy of
+                             his file, made when the game was added.
+                             The library recorded his file's true
+                             size at add time; a keeper that
+                             disagrees with it is damaged — delete
+                             it and say "badcopy", so the page makes
+                             a fresh copy through its normal flow
+                             instead of handing the core bad bytes. */
+                          if (expectedSize > 0 && f.length() != expectedSize) {
+                              f.delete();
+                              return "badcopy";
+                          }
                           final File gameFile = f;
                           final String t = title;
                           mainHandler.post(new Runnable() {
@@ -2588,7 +2774,7 @@ jobs:
                   } else {
                       reason = "It was still " + stage + ".";
                   }
-                  final String fullReason;
+                  String fullReason;
                   if ("ps2".equals(system) && ps2CrashCombinedStored && ps2CrashCombinedText != null) {
                       /* v2.0.3: the crash recorder's combined
                          report (already spoken by
@@ -2599,6 +2785,24 @@ jobs:
                       fullReason = reason;
                   } else {
                       fullReason = (reason.isEmpty() ? "" : reason + " ") + "Last graphics step: " + bridgeStep + ".";
+                  }
+                  /* v2.0.4: a PS2 death in the disc-read window —
+                     the stage was "loading the game", or the
+                     bridge died at "game starting" (the VM's first
+                     disc reads) — while the game was playing from
+                     our saved copy: the copy is ours, so remove it
+                     and let the next try make a fresh one, and say
+                     so in the report. (Justin's game files are
+                     proven good; a bad read from the cache indicts
+                     the copy, never the original.) When the game
+                     played from his folder or the keeper copy there
+                     is no validated cache copy, and nothing here
+                     fires. */
+                  if ("ps2".equals(system) &&
+                      ("loading the game".equals(stage) || "game starting".equals(bridgeStep)) &&
+                      cachedCopyFile(MainActivity.this, title, system) != null) {
+                      deleteRecursiveStatic(cacheDirFor(MainActivity.this, title, system));
+                      fullReason += " The copy our app saved has been removed, so the next try will make a fresh copy of your game.";
                   }
                   /* F5: leave a visible record on the library screen. */
                   storeLastPlayerClose(system, core, title, fullReason);
@@ -2697,6 +2901,17 @@ jobs:
                       }
                       ps2CrashCombinedText = text.toString();
                       ps2CrashCombinedStored = true;
+                      /* v2.0.4: store the report as durable text
+                         FIRST — the spoken copy and the page
+                         delivery are both one-shot, and in v2.0.3
+                         the text never reached the library screen
+                         when the silent-death marker was stale or
+                         already consumed. The page renders this
+                         store on every library show. (When a fresh
+                         marker exists, checkSilentPlayerDeath's
+                         record — which embeds this same text —
+                         replaces it below.) */
+                      storeGameReport(ps2CrashCombinedText);
                       speakCrashSummary(ps2CrashCombinedText);
                       crashReportSpoken = true;
                   } catch (Exception ignored) {}
