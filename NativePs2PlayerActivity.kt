@@ -257,11 +257,39 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var sessionStartNanos = 0L
     @Volatile
     private var sessionFramesTotal = 0L
-    // Set by reportOutcome on ANY outcome (soft or hard). The
-    // performance summary is written only when nothing was ever
-    // reported — it must never overwrite or dilute a failure.
+    // Set by reportOutcome on ANY outcome (soft or hard).
     @Volatile
     private var outcomeReported = false
+    // v2.0.9: the summary's real guards, split by kind. The
+    // v2.0.8 rule — ANY reported outcome blocks the summary —
+    // was too broad: a deliberate exit can race the frame loop's
+    // own "stopped" outcome (the surface is torn down under it,
+    // nativeRunFrame returns false, the stop is reported), and
+    // the soft no-picture warning says nothing about how the
+    // session ran. Only a genuine failure (failed/hang) or a
+    // core that stopped BEFORE the user chose to leave may
+    // block the summary; those outcomes are also stored
+    // natively by MainActivity, so the summary must not
+    // overwrite them.
+    @Volatile
+    private var hardFailureReported = false
+    @Volatile
+    private var stoppedOnItsOwn = false
+    // Set by the deliberate-exit path (Back held) the moment the
+    // user chooses to leave, before finishPlayer runs — a
+    // "stopped" outcome that arrives after this is the exit's
+    // own teardown racing, not the core quitting.
+    @Volatile
+    private var userExitRequested = false
+    // Worst 10-second average frame rate of the session,
+    // maintained by the per-second diagnostics tick (v2.0.9).
+    // -1 until ten one-second windows exist.
+    @Volatile
+    private var sessionWorstTenFps = -1.0
+    // The file this session is playing, for the summary's
+    // route label fallback (v2.0.9).
+    @Volatile
+    private var sessionGamePath: String? = null
     private var diagFramesRun = 0L
     private var diagWindowStartNanos = 0L
     private var audioRateCheckUntilNanos = 0L
@@ -343,7 +371,8 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         if (step == "game running") {
             try {
                 getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
-                    .remove("lastGameReport").apply()
+                    .remove("lastGameReport")
+                    .remove("lastGameReportVersion").apply()
             } catch (e: Exception) {}
         }
     }
@@ -362,7 +391,15 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var videoCheckDone = false
 
     private val exitRunnable = Runnable {
-        if (backHeld && !backChordUsed) finishPlayer()
+        if (backHeld && !backChordUsed) {
+            /* v2.0.9: mark the exit as the user's own BEFORE
+             * finishPlayer tears anything down, so a "stopped"
+             * outcome racing in from the frame loop's teardown
+             * is not mistaken for the core quitting on its own
+             * (see the summary guards). */
+            userExitRequested = true
+            finishPlayer()
+        }
     }
 
     // Start watchdog: if the frame loop has not started 30 s after
@@ -425,11 +462,18 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
      * lands as text on the library screen when the player closes.
      * Soft outcomes (the video warning) only stick when nothing
      * is set yet; hard ones (failures, stops, hangs) overwrite.
-     * MainActivity owns the rule; this just forwards. Any call
-     * also marks the session as reported, so the clean-exit
-     * performance summary is never written over a real outcome. */
+     * MainActivity owns the rule; this just forwards. The call
+     * also feeds the performance summary's guards (v2.0.9): a
+     * genuine failure or a core that stopped on its own blocks
+     * the summary, so it is never written over a real outcome. */
     private fun reportOutcome(kind: String, reason: String, hard: Boolean) {
         outcomeReported = true
+        /* v2.0.9: feed the performance summary's guards (see the
+         * field notes). A "stopped" recorded before the user
+         * asked to leave is the core quitting on its own; one
+         * recorded after is the exit's own teardown. */
+        if (kind == "failed" || kind == "hang") hardFailureReported = true
+        if (kind == "stopped" && !userExitRequested) stoppedOnItsOwn = true
         try { MainActivity.reportPlayerOutcome("ps2", kind, reason, hard) } catch (e: Exception) {
             Log.w(TAG, "report outcome failed", e)
         }
@@ -643,6 +687,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE) ?: "game"
         val gamePath = intent.getStringExtra(EXTRA_GAME_PATH)
+        sessionGamePath = gamePath
         if (gamePath.isNullOrEmpty()) {
             Toast.makeText(this, "No game file to play.", Toast.LENGTH_LONG).show()
             finish()
@@ -766,6 +811,16 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 var drcFactor = 0.0
                 var prevBatchesDropped = 0L
                 var prevUnderrunsTotal = 0L
+                // Worst-10-seconds tracking (v2.0.9): the tick
+                // below produces one frame-rate sample per
+                // one-second window; keep the last ten and their
+                // running sum, so each tick can score the worst
+                // full 10-second stretch in O(1). The average
+                // alone hides exactly what Justin reports —
+                // menus fine, gameplay bad — because the good
+                // seconds dilute the bad ones.
+                val recentWindowFps = java.util.ArrayDeque<Double>()
+                var recentWindowFpsSum = 0.0
                 // The audio queue should hover near half full;
                 // at the core's rate that is this many frames of
                 // sound waiting between the core and the speaker.
@@ -804,6 +859,23 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     if (nowNanos - diagWindowStartNanos >= 1_000_000_000L) {
                         val elapsedSec = (nowNanos - diagWindowStartNanos) / 1_000_000_000.0
                         val actualFps = (diagFramesRun / elapsedSec).toInt()
+                        // Worst-10-seconds bookkeeping (v2.0.9):
+                        // this window's true rate joins the last
+                        // ten; once ten exist, every tick scores
+                        // their average as a candidate for the
+                        // session's worst stretch.
+                        val windowFps = diagFramesRun / elapsedSec
+                        recentWindowFps.addLast(windowFps)
+                        recentWindowFpsSum += windowFps
+                        if (recentWindowFps.size > 10) {
+                            recentWindowFpsSum -= recentWindowFps.removeFirst()
+                        }
+                        if (recentWindowFps.size == 10) {
+                            val candidate = recentWindowFpsSum / 10.0
+                            if (sessionWorstTenFps < 0 || candidate < sessionWorstTenFps) {
+                                sessionWorstTenFps = candidate
+                            }
+                        }
                         // Underruns are cumulative since the track
                         // was built; keep a running total so a rate
                         // reopen (new track, counter reset) cannot
@@ -1660,45 +1732,94 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
         }
         audioTrack = null
-        writePerformanceSummaryIfCleanExit()
+        writePerformanceSummaryOnExit()
         finish()
     }
 
-    /* Performance summary (v2.0.8): on a CLEAN exit — the game
-     * ran, the user left on purpose, and nothing was ever
-     * reported — leave the session's real numbers in the Last
-     * game report store, clearly labeled as a performance
-     * summary and not an error, so they can be copied back to us
-     * like any other report. The guards are the point: any
-     * reported outcome (even the soft no-picture warning) skips
-     * this entirely, so a failure report is never overwritten or
-     * diluted, and a session shorter than ten seconds is not
-     * worth recording. The store key is the same one
-     * onBridgeStep clears when a game reaches "game running" —
-     * that clear happens at the START of a run, this write at
-     * its end, so the order is safe. */
-    private fun writePerformanceSummaryIfCleanExit() {
+    /* Performance summary (v2.0.8, guards reworked v2.0.9):
+     * when a game that RAN ends, leave the session's real
+     * numbers in the Last game report store, clearly labeled as
+     * a performance summary and not an error, so they can be
+     * copied back to us like any other report. The v2.0.8
+     * guards (any outcome at all blocks it; ten-second floor)
+     * meant a normal session could easily leave no summary —
+     * and in v2.0.8 the summary also never survived the next
+     * resume anyway (MainActivity's crash check re-stored an
+     * ancient record over it; that is fixed on that side now).
+     * The new rule: write on ANY exit from a game that produced
+     * frames, unless a genuine failure was reported — a failed
+     * or hung launch, or the core stopping before the user
+     * chose to leave. Those outcomes are stored natively by
+     * MainActivity the moment they are reported, and this write
+     * must never overwrite them. A "stopped" that only raced
+     * the user's own exit, and the soft no-picture warning, do
+     * not block. The write is stamped with this build's version
+     * code, like every other store write (v2.0.9), so a future
+     * build's first-run migration can tell it apart from a
+     * leftover. */
+    private fun writePerformanceSummaryOnExit() {
         try {
-            if (outcomeReported) return
+            if (hardFailureReported || stoppedOnItsOwn) return
             val start = sessionStartNanos
             if (start == 0L) return
+            if (sessionFramesTotal <= 0L) return
             val elapsedSec = (System.nanoTime() - start) / 1_000_000_000.0
-            if (elapsedSec < 10.0) return
+            if (elapsedSec <= 0) return
             val avgFps = sessionFramesTotal / elapsedSec
             val minutes = (elapsedSec / 60).toInt()
             val seconds = (elapsedSec % 60).toInt()
+            val worst = if (sessionWorstTenFps >= 0)
+                ", and the worst 10 seconds averaged " +
+                    String.format(Locale.US, "%.1f", sessionWorstTenFps)
+            else ""
+            val route = sessionRouteLabel()
+            val routeText = if (route.isNotEmpty()) " It was opened $route." else ""
             val text = "Performance summary for $gameTitle (this is not an error — just numbers): " +
                 "played $minutes minutes $seconds seconds, averaged " +
                 String.format(Locale.US, "%.1f", avgFps) +
-                " of 60 frames a second, $audioUnderrunsTotal sound underruns, " +
+                " of 60 frames a second$worst, $audioUnderrunsTotal sound underruns, " +
                 "${audioBatchesDropped.get()} dropped sound batches, " +
-                "${audioHoldTotal.get()} held sound batches."
+                "${audioHoldTotal.get()} held sound batches.$routeText"
             getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
-                .putString("lastGameReport", text).apply()
+                .putString("lastGameReport", text)
+                .putInt("lastGameReportVersion", appVersionCode()).apply()
             Log.i(TAG, "perf summary: $text")
         } catch (e: Exception) {
             Log.w(TAG, "perf summary failed", e)
         }
+    }
+
+    /* The opening route for the summary (v2.0.9): prefer the
+     * label MainActivity snapshotted at launch (the same words
+     * failure reports use); when the launch did not set one
+     * (the page-driven flows), name the channel from the file
+     * path itself — the four channels are distinct places on
+     * disk, so the path cannot lie about which one carried
+     * the game. */
+    private fun sessionRouteLabel(): String {
+        val launched = try { MainActivity.getLastLaunchRoute() } catch (e: Exception) { null }
+        if (!launched.isNullOrEmpty()) return launched
+        val p = sessionGamePath ?: return ""
+        val files = filesDir.absolutePath
+        return when {
+            p.startsWith("$files/direct-links/") ->
+                "through a link our app holds open to the file in your ROMs folder"
+            p.startsWith("$files/local-games/") ->
+                "from the copy our app saved when you added the game"
+            p.startsWith("$files/extracted-games/") ->
+                "from the copy our app saved"
+            else -> "directly from your ROMs folder"
+        }
+    }
+
+    /* This build's version code (v2.0.9), for stamping the
+     * report store like MainActivity does. -1 when unreadable. */
+    private fun appVersionCode(): Int {
+        return try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode.toInt()
+            else @Suppress("DEPRECATION") pi.versionCode
+        } catch (e: Exception) { -1 }
     }
 
     override fun onDestroy() {
