@@ -94,6 +94,17 @@ import java.util.concurrent.atomic.AtomicLong
  * fix the core tried to create its home on the shared storage
  * root, had no access, and the process aborted (SIGABRT) while
  * loading the core.
+ *
+ * v2.0.7 steadies the frame delivery: the core thread runs at
+ * display priority, pacing sleeps against an absolute deadline
+ * (no per-frame drift), and a small dynamic-rate-control nudge
+ * (±0.5% at most) keeps the video pace married to the rate the
+ * speaker actually consumes audio. The Play! core exposes
+ * exactly three options (resolution multiplier, presentation
+ * mode, bilinear filtering) and all three already sit at their
+ * fastest values — 1x, Fit Screen, off — so there was nothing
+ * left to gain there; the choppiness that remains is the
+ * engine's real speed on the GPU, not the plumbing.
  */
 class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
 
@@ -186,6 +197,13 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     // threads, sampled once a second for the page's audio line.
     private val audioBatchesReceived = AtomicLong(0)
     private val audioFramesReceived = AtomicLong(0)
+    // Dynamic rate control inputs (v2.0.7): batches the queue had
+    // to drop because it was full (the core outproduced the
+    // speaker), and the frames of sound currently sitting in the
+    // queue. Maintained on the core/audio threads, read once a
+    // second by the core thread's pacing tick.
+    private val audioBatchesDropped = AtomicLong(0)
+    private val audioFramesQueued = AtomicLong(0)
     private var audioUnderrunsTotal = 0L
     private var audioLastUnderrunCount = 0
     private var diagFramesRun = 0L
@@ -387,8 +405,13 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         audioBatchesReceived.incrementAndGet()
         audioFramesReceived.addAndGet(frames.toLong())
         synchronized(audioLock) {
-            while (audioQueue.size >= AUDIO_QUEUE_MAX_BATCHES) audioQueue.removeFirst()
+            while (audioQueue.size >= AUDIO_QUEUE_MAX_BATCHES) {
+                val dropped = audioQueue.removeFirst()
+                audioFramesQueued.addAndGet(-(dropped.size / 2).toLong())
+                audioBatchesDropped.incrementAndGet()
+            }
             audioQueue.addLast(samples)
+            audioFramesQueued.addAndGet(frames.toLong())
             audioLock.notifyAll()
         }
     }
@@ -421,6 +444,9 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     } catch (e: Exception) {
                         Log.w(TAG, "audio write failed", e)
                     }
+                    // The batch has left the queue either way
+                    // (written, or lost with the failed write).
+                    audioFramesQueued.addAndGet(-(batch.size / 2).toLong())
                 }
             }
         }, "lynxos-ps2-audio")
@@ -441,6 +467,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         synchronized(audioLock) { audioQueue.clear() }
+        audioFramesQueued.set(0)
     }
 
     /** Forwards one audio-diagnostics line to the page (same
@@ -550,6 +577,14 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         // updates loadStage (logged here, named by the watchdog)
         // so a hang is diagnosable by stage, not just by silence.
         coreThread = Thread(null, Runnable {
+            // v2.0.7: this thread does all emulation and GL work.
+            // At the default priority it queues behind ordinary
+            // app work, which shows up as uneven frame times even
+            // when the core has speed to spare. Display priority
+            // keeps it ahead of the UI thread without ever
+            // outranking the audio drain thread (which runs at
+            // THREAD_PRIORITY_AUDIO). The 8 MB stack is unchanged.
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
             try {
                 setLoadStage("starting the player")
                 if (!nativeInit(this)) {
@@ -585,7 +620,26 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // first 5 seconds only.
                 diagWindowStartNanos = System.nanoTime()
                 audioRateCheckUntilNanos = diagWindowStartNanos + 5_000_000_000L
-                val frameNanos = (1_000_000_000.0 / fps).toLong()
+                // Pacing state (v2.0.7): the frame period comes
+                // from the core's reported timing (nativeGetFps —
+                // Play! reports a nominal 60 fps) and is re-read
+                // once a second in the diagnostics tick, in case
+                // the core re-reports it. nextDeadlineNanos is the
+                // absolute deadline the loop sleeps against; it
+                // advances by one (rate-adjusted) period per frame.
+                var pacingFps = fps
+                var framePeriodNanos = (1_000_000_000.0 / pacingFps).toLong()
+                var nextDeadlineNanos = System.nanoTime()
+                // Dynamic rate control: the diagnostics tick nudges
+                // this factor by a tenth of a percent at a time,
+                // never beyond ±0.5% — see the tick for the rules.
+                var drcFactor = 0.0
+                var prevBatchesDropped = 0L
+                var prevUnderrunsTotal = 0L
+                // The audio queue should hover near half full;
+                // at the core's rate that is this many frames of
+                // sound waiting between the core and the speaker.
+                val audioTargetQueuedFrames = (sampleRate / pacingFps * (AUDIO_QUEUE_MAX_BATCHES / 2)).toLong()
                 // Per-phase timing (v1.4.13): total ns spent inside
                 // nativeRunFrame() vs in app-side work around it,
                 // per 1 s window. eglSwapBuffers lives inside
@@ -594,6 +648,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // math) — the pacing sleep is excluded.
                 var runFrameNanosTotal = 0L
                 var restNanosTotal = 0L
+                var sleepNanosTotal = 0L
                 while (running.get()) {
                     val t0 = System.nanoTime()
                     if (!nativeRunFrame()) {
@@ -635,12 +690,63 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                         val avgBatch = if (batches > 0) (frames / batches).toInt() else 0
                         val avgRunMs = if (diagFramesRun > 0) runFrameNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
                         val avgRestMs = if (diagFramesRun > 0) restNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
-                        val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms"
+                        // Dynamic rate control (v2.0.7): the core
+                        // reports a nominal 60 fps / 44100 Hz, but
+                        // the phone's real sound clock is never
+                        // exactly that, so paced on the nominal
+                        // numbers alone the audio queue slowly
+                        // fills until batches drop, or drains until
+                        // the track underruns — judder and static
+                        // even when the core has speed to spare.
+                        // Once a second, read the queue's behaviour
+                        // and nudge the frame period: a dropped
+                        // batch means the core produced sound
+                        // faster than the speaker consumed it, so
+                        // run a tenth of a percent slower; new
+                        // underruns while the pacing sleep was
+                        // actually active mean the opposite. (New
+                        // underruns with no sleep are the engine's
+                        // real speed — no pacing change can fix
+                        // those, so they don't move the dial.) A
+                        // queue sitting far above its half-full
+                        // target also eases the pace down; when
+                        // nothing is wrong the factor relaxes back
+                        // toward zero. The dial never goes beyond
+                        // ±0.5%, the bound RetroArch uses.
+                        val dropsNow = audioBatchesDropped.get()
+                        val dropsDelta = dropsNow - prevBatchesDropped
+                        prevBatchesDropped = dropsNow
+                        val underrunDelta = audioUnderrunsTotal - prevUnderrunsTotal
+                        prevUnderrunsTotal = audioUnderrunsTotal
+                        val avgSleepMs = if (diagFramesRun > 0) sleepNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
+                        val queuedFrames = Math.max(0L, audioFramesQueued.get())
+                        when {
+                            dropsDelta > 0 -> drcFactor += 0.001
+                            underrunDelta > 0 && avgSleepMs > 0.5 -> drcFactor -= 0.001
+                            queuedFrames > audioTargetQueuedFrames * 3 / 2 -> drcFactor += 0.0005
+                            else -> drcFactor -= Math.signum(drcFactor) * Math.min(0.0005, Math.abs(drcFactor))
+                        }
+                        drcFactor = drcFactor.coerceIn(-0.005, 0.005)
+                        // The core can re-report its timing (the
+                        // bridge keeps the latest av_info): adopt a
+                        // real change instead of pacing forever to
+                        // the value read before the loop.
+                        try {
+                            val newFps = nativeGetFps()
+                            if (newFps > 0 && Math.abs(newFps - pacingFps) > pacingFps * 0.001) {
+                                Log.i(TAG, "core timing changed $pacingFps -> $newFps fps, re-pacing")
+                                pacingFps = newFps
+                                framePeriodNanos = (1_000_000_000.0 / newFps).toLong()
+                            }
+                        } catch (e: Exception) {
+                        }
+                        val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms, pace ${String.format(Locale.US, "%+.2f", drcFactor * 100)}%"
                         Log.i(TAG, "audio diag: $diag")
                         reportAudioDiag(diag)
                         diagFramesRun = 0
                         runFrameNanosTotal = 0
                         restNanosTotal = 0
+                        sleepNanosTotal = 0
                         diagWindowStartNanos = nowNanos
                         // Rate renegotiation (v1.4.11): the rate is
                         // read once at load, before the game has
@@ -665,19 +771,42 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                             }
                         }
                     }
-                    val spent = System.nanoTime() - t0
-                    val sleepNanos = frameNanos - spent
+                    // Pacing (v2.0.7): sleep against the ABSOLUTE
+                    // deadline, which advances by one adjusted
+                    // frame period per frame. The old code slept
+                    // "period minus the time this frame took",
+                    // measured from the frame's own start, so
+                    // every Thread.sleep overshoot (a few ms is
+                    // normal on Android) permanently shifted the
+                    // schedule — a core with headroom still
+                    // delivered its frames late and unevenly. With
+                    // a deadline, one frame's overshoot just
+                    // shortens the next sleep. If the core falls
+                    // more than a whole period behind it is simply
+                    // running slow: the debt is dropped (no
+                    // fast-forward spiral) and the sleep stays 0.
+                    val effectivePeriodNanos = (framePeriodNanos * (1.0 + drcFactor)).toLong()
+                    nextDeadlineNanos += effectivePeriodNanos
+                    val pacingNowNanos = System.nanoTime()
+                    var sleepNanos = nextDeadlineNanos - pacingNowNanos
+                    if (sleepNanos < -effectivePeriodNanos) {
+                        nextDeadlineNanos = pacingNowNanos
+                        sleepNanos = 0L
+                    }
+                    var sleptNanos = 0L
                     if (sleepNanos > 0) {
+                        val sleepStartNanos = System.nanoTime()
                         try {
                             Thread.sleep(sleepNanos / 1_000_000, (sleepNanos % 1_000_000).toInt())
                         } catch (e: InterruptedException) {
                             break
                         }
+                        sleptNanos = System.nanoTime() - sleepStartNanos
+                        sleepNanosTotal += sleptNanos
                     }
                     // Rest = app-side work after nativeRunFrame()
-                    // returned, excluding the pacing sleep (any
-                    // sleep overshoot lands here too).
-                    restNanosTotal += System.nanoTime() - runEndNanos - maxOf(sleepNanos, 0L)
+                    // returned, excluding the time actually slept.
+                    restNanosTotal += System.nanoTime() - runEndNanos - sleptNanos
                 }
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
