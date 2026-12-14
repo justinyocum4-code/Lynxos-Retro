@@ -329,6 +329,7 @@ struct retro_system_info {
 #define LR_ENV_GET_CORE_OPTIONS_VERSION 52
 #define LR_ENV_SET_CORE_OPTIONS_DISPLAY 55
 #define LR_ENV_GET_PREFERRED_HW_RENDER 56
+#define LR_ENV_GET_JIT_CAPABLE 74
 
 #define LR_DEVICE_JOYPAD 1
 #define LR_DEVICE_ANALOG 5
@@ -1644,6 +1645,20 @@ static bool handle_set_hw_render(void *data) {
 static bool environment_cb(unsigned cmd, void *data) {
     switch (cmd) {
         case LR_ENV_GET_CAN_DUPE:
+            if (data) *(bool *)data = true;
+            return true;
+        case LR_ENV_GET_JIT_CAPABLE:
+            /* v2.0.8: answer truthfully instead of letting the
+             * query fall through to the default "unsupported".
+             * The Play! core checks this during load and refuses
+             * to run without JIT ("Cannot run without JIT") — its
+             * EE/VU executors are the CodeGen JIT by construction,
+             * there is no interpreter mode. Android permits the
+             * anonymous executable mappings the JIT needs (the
+             * games demonstrably run their compiled blocks), so
+             * the honest answer is yes; the old silence only
+             * worked because the core treats an unanswered query
+             * as "proceed anyway". */
             if (data) *(bool *)data = true;
             return true;
         case LR_ENV_SET_MESSAGE: {
