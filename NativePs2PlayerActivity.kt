@@ -129,6 +129,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val EXTRA_GAME_PATH = "gamePath"
         const val EXTRA_GAME_TITLE = "gameTitle"
+        const val EXTRA_SESSION_ID = "sessionId"
         private const val TAG = "LynxosPS2"
         // The Play! core ships per-ABI: the same file name lives in
         // two asset folders because a flat assets/native dir cannot
@@ -290,6 +291,17 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     // route label fallback (v2.0.9).
     @Volatile
     private var sessionGamePath: String? = null
+    // This play session's id (v2.0.10): minted by MainActivity
+    // at launch (the launch marker's own timestamp), passed in
+    // as an intent extra and mirrored in the "playerSessionId"
+    // pref. Every store write this session makes — the
+    // incremental performance summary below — is stamped with
+    // it, and the lifecycle-end marker (see onPause) carries
+    // it, so MainActivity's silent-death check can tell a
+    // session that was left or accounted for from one that
+    // vanished without a trace.
+    @Volatile
+    private var sessionId = 0L
     private var diagFramesRun = 0L
     private var diagWindowStartNanos = 0L
     private var audioRateCheckUntilNanos = 0L
@@ -372,7 +384,8 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             try {
                 getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
                     .remove("lastGameReport")
-                    .remove("lastGameReportVersion").apply()
+                    .remove("lastGameReportVersion")
+                    .remove("lastGameReportSession").apply()
             } catch (e: Exception) {}
         }
     }
@@ -688,6 +701,15 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE) ?: "game"
         val gamePath = intent.getStringExtra(EXTRA_GAME_PATH)
         sessionGamePath = gamePath
+        /* v2.0.10: this session's id (see the field note). The
+         * intent extra is authoritative; the pref mirror is the
+         * fallback for a recreation that lost the extra. */
+        sessionId = intent.getLongExtra(EXTRA_SESSION_ID, 0L)
+        if (sessionId <= 0L) {
+            sessionId = try {
+                getSharedPreferences("lynxos-retro", MODE_PRIVATE).getLong("playerSessionId", 0L)
+            } catch (e: Exception) { 0L }
+        }
         if (gamePath.isNullOrEmpty()) {
             Toast.makeText(this, "No game file to play.", Toast.LENGTH_LONG).show()
             finish()
@@ -821,6 +843,13 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // seconds dilute the bad ones.
                 val recentWindowFps = java.util.ArrayDeque<Double>()
                 var recentWindowFpsSum = 0.0
+                // Incremental performance summary (v2.0.10): the
+                // tick below counts its own one-second windows;
+                // every tenth one refreshes the summary already
+                // sitting in the report store (see
+                // storePerformanceSummary), so the session's
+                // numbers survive however the session ends.
+                var summaryTickCount = 0
                 // The audio queue should hover near half full;
                 // at the core's rate that is this many frames of
                 // sound waiting between the core and the speaker.
@@ -947,6 +976,12 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                         // Session totals for the clean-exit
                         // performance summary (v2.0.8).
                         sessionFramesTotal += diagFramesRun
+                        // v2.0.10: refresh the stored summary
+                        // every ~10 seconds of play, not only at
+                        // a graceful exit — see
+                        // storePerformanceSummary.
+                        summaryTickCount++
+                        if (summaryTickCount % 10 == 0) storePerformanceSummary()
                         diagFramesRun = 0
                         runFrameNanosTotal = 0
                         restNanosTotal = 0
@@ -1736,28 +1771,50 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         finish()
     }
 
-    /* Performance summary (v2.0.8, guards reworked v2.0.9):
-     * when a game that RAN ends, leave the session's real
-     * numbers in the Last game report store, clearly labeled as
-     * a performance summary and not an error, so they can be
-     * copied back to us like any other report. The v2.0.8
-     * guards (any outcome at all blocks it; ten-second floor)
-     * meant a normal session could easily leave no summary —
-     * and in v2.0.8 the summary also never survived the next
-     * resume anyway (MainActivity's crash check re-stored an
-     * ancient record over it; that is fixed on that side now).
-     * The new rule: write on ANY exit from a game that produced
-     * frames, unless a genuine failure was reported — a failed
-     * or hung launch, or the core stopping before the user
-     * chose to leave. Those outcomes are stored natively by
-     * MainActivity the moment they are reported, and this write
-     * must never overwrite them. A "stopped" that only raced
-     * the user's own exit, and the soft no-picture warning, do
-     * not block. The write is stamped with this build's version
-     * code, like every other store write (v2.0.9), so a future
-     * build's first-run migration can tell it apart from a
-     * leftover. */
+    /* Performance summary (v2.0.8, guards reworked v2.0.9,
+     * incremental v2.0.10): when a game that RAN plays, keep
+     * the session's real numbers in the Last game report store,
+     * clearly labeled as a performance summary and not an
+     * error, so they can be copied back to us like any other
+     * report. The v2.0.8 guards (any outcome at all blocks it;
+     * ten-second floor) meant a normal session could easily
+     * leave no summary — and in v2.0.8 the summary also never
+     * survived the next resume anyway (MainActivity's crash
+     * check re-stored an ancient record over it; that is fixed
+     * on that side now). The rule since v2.0.9: write on ANY
+     * exit from a game that produced frames, unless a genuine
+     * failure was reported — a failed or hung launch, or the
+     * core stopping before the user chose to leave. Those
+     * outcomes are stored natively by MainActivity the moment
+     * they are reported, and this write must never overwrite
+     * them. A "stopped" that only raced the user's own exit,
+     * and the soft no-picture warning, do not block. The write
+     * is stamped with this build's version code, like every
+     * other store write (v2.0.9), so a future build's first-run
+     * migration can tell it apart from a leftover.
+     *
+     * v2.0.10: the write no longer waits for an exit. The
+     * frame loop's diagnostics tick refreshes the SAME store
+     * entry every ~10 seconds of play (and finishPlayer still
+     * writes the final one), so the summary is already in the
+     * store however the session ends — clean exit, the app
+     * swiped away, the process reaped while backgrounded. The
+     * v2.0.9 design wrote only from finishPlayer, which a
+     * backgrounded-then-reaped session never reaches; worse,
+     * MainActivity then mistook the unaccounted session for a
+     * silent death and replaced the (missing) summary with a
+     * false "closed unexpectedly" report. Each write is also
+     * stamped with this session's id (lastGameReportSession),
+     * so the death check can see the session was accounted
+     * for. The guards are checked on every write: the moment
+     * a hard failure or an on-its-own stop is reported, the
+     * incremental writer stops and the failure's own stored
+     * report stands. */
     private fun writePerformanceSummaryOnExit() {
+        storePerformanceSummary()
+    }
+
+    private fun storePerformanceSummary() {
         try {
             if (hardFailureReported || stoppedOnItsOwn) return
             val start = sessionStartNanos
@@ -1782,7 +1839,8 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 "${audioHoldTotal.get()} held sound batches.$routeText"
             getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
                 .putString("lastGameReport", text)
-                .putInt("lastGameReportVersion", appVersionCode()).apply()
+                .putInt("lastGameReportVersion", appVersionCode())
+                .putLong("lastGameReportSession", sessionId).apply()
             Log.i(TAG, "perf summary: $text")
         } catch (e: Exception) {
             Log.w(TAG, "perf summary failed", e)
@@ -1822,7 +1880,54 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) { -1 }
     }
 
+    /* Session-end accounting (v2.0.10): MainActivity's
+     * silent-death check cannot tell "the user left" from
+     * "the player died" — both leave the launch marker behind
+     * with no outcome. The player therefore stamps a
+     * lifecycle-end marker (this session's id, commit() so it
+     * is durable before the process can be reaped) whenever
+     * it leaves the foreground peacefully:
+     *   - onPause fires on EVERY peaceful exit path: Home,
+     *     switching apps to send a message, opening Recents.
+     *     Android only reaps a process whose top activity is
+     *     stopped, and every path to stopped passes through
+     *     onPause first, so this stamp always lands before a
+     *     background reap can happen. onStop would add
+     *     nothing — it is strictly later on the same paths.
+     *   - onDestroy stamps again for the finish paths (task
+     *     swipe after backgrounding, system destroying a
+     *     backgrounded activity), where it may be the last
+     *     callback this process gets.
+     * A native crash gets NEITHER callback — the process dies
+     * mid-play — which is exactly the asymmetry the death
+     * check needs. onResume clears the stamp: a session that
+     * came back to the foreground is live again, and a later
+     * death must not be masked by an earlier pause (a crash
+     * after returning still writes its own crash record, and
+     * the death check defers to that path anyway). */
+    override fun onResume() {
+        super.onResume()
+        try {
+            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                .remove("playerLifecycleEnd").apply()
+        } catch (e: Exception) {}
+    }
+
+    override fun onPause() {
+        stampLifecycleEnd()
+        super.onPause()
+    }
+
+    private fun stampLifecycleEnd() {
+        if (sessionId <= 0L) return
+        try {
+            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                .putLong("playerLifecycleEnd", sessionId).commit()
+        } catch (e: Exception) {}
+    }
+
     override fun onDestroy() {
+        stampLifecycleEnd()
         finishPlayer()
         super.onDestroy()
     }
