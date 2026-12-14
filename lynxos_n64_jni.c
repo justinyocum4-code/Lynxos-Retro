@@ -301,22 +301,6 @@ static long g_fps_second;
  * producing video. */
 static volatile long g_video_cb_total;
 static volatile long g_frames_presented;
-/* Screen fit (v2.1.10): the size of the frame the core actually
- * rendered, from the video callback (written on the core thread,
- * the only thread that runs the core). The cores set their GL
- * viewport in rendered pixels, so on a full-size window the
- * picture occupied only the bottom-left corner of the surface at
- * its native size. nativeRunFrame keeps the window's buffer
- * geometry equal to this size, so the compositor scales the
- * buffer into the Activity's fit-center SurfaceView and the
- * picture fills it at the right shape. g_buffer_w/h are the
- * geometry last applied (core thread only); g_window_visual is
- * the EGL native visual id the geometry calls must repeat. */
-static volatile int g_render_w;
-static volatile int g_render_h;
-static int g_buffer_w;
-static int g_buffer_h;
-static EGLint g_window_visual;
 
 /* Audio upcall back into Kotlin. The core thread is a Java thread, so
  * GetEnv normally succeeds; the attach path covers a core-spawned
@@ -371,12 +355,6 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     g_video_cb_total++;
     if (data == LR_HW_FRAME_BUFFER_VALID) {
         g_frame_ready = 1;
-        /* Screen fit (v2.1.10): remember the rendered size; the
-         * present path sizes the window buffers to it. */
-        if (width > 0 && height > 0) {
-            g_render_w = (int)width;
-            g_render_h = (int)height;
-        }
     } else if (data == NULL) {
         /* Duplicated frame: skip the present. */
     } else {
@@ -1050,13 +1028,18 @@ static bool create_gl_context_locked(void) {
     eglGetConfigAttrib(g_display, config, EGL_NATIVE_VISUAL_ID, &visual);
     LOGI("EGL config: depth %d stencil %d visual %d (GLES %d)",
          depth, stencil, visual, version);
+    /* The buffer geometry is set ONLY here, before the EGL surface
+     * exists, and never again while a game runs. v2.1.10 tried
+     * re-sizing the buffers to the core's rendered size in the
+     * present path (nativeRunFrame, before each swap) to make the
+     * picture fill the screen; on Justin's phone the Parallel
+     * launch died at its first frames — resizing a live window
+     * surface's buffers under the core is not safe. v2.1.11
+     * reverts to this v2.1.9 behaviour exactly; the screen fit
+     * gets a later attempt through a mechanism that never touches
+     * a live surface (e.g. a fixed buffer size chosen before the
+     * surface is created). */
     ANativeWindow_setBuffersGeometry(g_window, 0, 0, visual);
-    /* Screen fit (v2.1.10): a fresh surface starts at its default
-     * (view) size; the present path re-sizes the buffers to the
-     * rendered frame size before the first swap. */
-    g_window_visual = visual;
-    g_buffer_w = ANativeWindow_getWidth(g_window);
-    g_buffer_h = ANativeWindow_getHeight(g_window);
     LOGI("surface size: %dx%d",
          ANativeWindow_getWidth(g_window), ANativeWindow_getHeight(g_window));
     g_surface = eglCreateWindowSurface(g_display, config, g_window, NULL);
@@ -1443,10 +1426,6 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_video_cb_count = 0;
     g_video_cb_total = 0;
     g_frames_presented = 0;
-    g_render_w = 0;
-    g_render_h = 0;
-    g_buffer_w = 0;
-    g_buffer_h = 0;
     g_input_log_count = 0;
     g_missing_sym_count = 0;
     g_fps_frames = 0;
@@ -1719,27 +1698,6 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeRunFrame(JNIEnv *env, job
     if (g_frame_ready) {
         pthread_mutex_lock(&g_gl_mutex);
         if (g_context != EGL_NO_CONTEXT && g_surface != EGL_NO_SURFACE) {
-            /* Screen fit (v2.1.10): the core draws at its rendered
-             * size in the corner of whatever buffers it is given.
-             * Keep the buffers at the rendered size instead, so
-             * the frame fills them exactly and the compositor
-             * scales the buffer into the Activity's fit-center
-             * SurfaceView. Applied here, before the swap, so the
-             * first presented frame already fills the screen, and
-             * re-applied whenever the core changes its render
-             * size. */
-            if (g_window && g_render_w > 0 && g_render_h > 0 &&
-                (g_render_w != g_buffer_w || g_render_h != g_buffer_h)) {
-                if (ANativeWindow_setBuffersGeometry(g_window, g_render_w,
-                        g_render_h, g_window_visual) == 0) {
-                    LOGI("buffers geometry -> %dx%d (rendered frame size)",
-                         g_render_w, g_render_h);
-                    g_buffer_w = g_render_w;
-                    g_buffer_h = g_render_h;
-                } else {
-                    LOGW("setBuffersGeometry %dx%d failed", g_render_w, g_render_h);
-                }
-            }
             if (eglSwapBuffers(g_display, g_surface)) g_frames_presented++;
             else log_egl("eglSwapBuffers");
         }

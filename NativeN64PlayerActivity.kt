@@ -36,8 +36,9 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Native Nintendo 64 player (milestone M1 of the native-player project).
  *
- * Runs a prebuilt N64 libretro core (v2.1.9: Parallel N64 first,
- * Mupen64Plus-Next GLES3 as fallback) as real ARM code through a
+ * Runs the prebuilt Parallel N64 libretro core (v2.1.11: the only
+ * N64 core — Mupen64Plus-Next was removed entirely, the bundle and
+ * every fallback alike) as real ARM code through a
  * custom JNI bridge (lynxos_n64_jni.c) with EGL: the core renders
  * straight into this Activity's SurfaceView. libretro-kmp cannot run
  * N64 cores — it has no hardware-render support — so this player does
@@ -57,8 +58,8 @@ import java.util.concurrent.atomic.AtomicLong
  * C buttons above them, Start bottom-centre, L, Z and R across the
  * top. It is hidden on the TV, which has no touchscreen.
  *
- * In-game saves are stored as <title>.srm next to the PS1 saves, so
- * switching cores keeps them. The game pauses when the screen goes
+ * In-game saves are stored as <title>.srm next to the PS1 saves.
+ * The game pauses when the screen goes
  * away (Home, rotation) and resumes when it comes back.
  */
 class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
@@ -66,10 +67,8 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         const val EXTRA_GAME_PATH = "gamePath"
         const val EXTRA_GAME_TITLE = "gameTitle"
-        const val EXTRA_CORE = "core" // "parallel" (first choice, v2.1.9) or "mupen" (fallback); any other value coerces to Parallel
+        const val EXTRA_CORE = "core" // v2.1.11: Parallel is the only N64 core; MainActivity still sends "parallel", and the player ignores the value
         private const val TAG = "LynxosN64"
-        private const val CORE_MUPEN_ASSET = "native/mupen64plus_next_gles3_libretro_android.so"
-        private const val CORE_MUPEN_NAME = "mupen64plus_next_gles3_libretro_android.so"
         private const val CORE_PARALLEL_ASSET = "native/parallel_n64_libretro_android.so"
         private const val CORE_PARALLEL_NAME = "parallel_n64_libretro_android.so"
         // v1.5.0: bumped so a stale v1.4.12-era core file already in
@@ -466,31 +465,17 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         super.onCreate(savedInstanceState)
         gameTitle = intent.getStringExtra(EXTRA_GAME_TITLE) ?: "game"
         val gamePath = intent.getStringExtra(EXTRA_GAME_PATH)
-        // v2.1.9: Parallel first, Mupen fallback (Justin's order —
-        // the Mupen GLES3 core crashed on his phone at "core
-        // graphics started" again and again; Parallel ran better).
-        // MainActivity sends "parallel" (first choice) or "mupen";
-        // anything else coerces to Parallel.
-        val requestedCore = when (intent.getStringExtra(EXTRA_CORE)) {
-            "mupen" -> "mupen"
-            else -> "parallel"
-        }
-        // Next-launch fallback (v1.5.0, order flipped in v2.1.9):
-        // if the previous launch of this game on Parallel died
-        // silently (native crash — the process died, so no outcome
-        // was ever reported), start with Mupen this time. The
-        // MainActivity launch marker cannot be used here: it is
-        // overwritten with THIS launch before the player starts,
-        // and the page clears the Last-game line before launching —
-        // so the player keeps its own attempt record (see
-        // recordCoreAttempt / previousLaunchDiedSilently). A clean
-        // exit or a reported outcome clears it; only a silent death
-        // leaves it behind.
-        var coreChoice = requestedCore
-        if (requestedCore == "parallel" && previousLaunchDiedSilently("parallel", gameTitle)) {
-            Log.i(TAG, "previous Parallel launch of $gameTitle died silently; starting with Mupen")
-            coreChoice = "mupen"
-        }
+        // v2.1.11: Parallel is the only N64 core — the rotation is
+        // gone completely. There is no in-process fallback and no
+        // next-launch fallback (the v1.5.0 core-attempt record went
+        // with it): Mupen64Plus-Next is no longer bundled, so there
+        // is nothing to fall back to, and a Parallel failure is a
+        // recorded failure, not a switch. The "core" extra
+        // MainActivity sends is ignored; the core is always
+        // Parallel. (Why: the Mupen GLES3 core crashed on Justin's
+        // phone at "core graphics started" again and again, while
+        // Parallel ran — and the fallback machinery kept sending
+        // him back to the crashing core.)
         if (gamePath.isNullOrEmpty()) {
             Toast.makeText(this, "No game file to play.", Toast.LENGTH_LONG).show()
             finish()
@@ -560,45 +545,14 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 if (!surfaceReady.await(5, TimeUnit.SECONDS)) {
                     throw IllegalStateException("The game screen was not ready.")
                 }
-                // v2.1.9: Parallel first, Mupen fallback IN-PROCESS.
-                // A core that fails cleanly (copy / load / options /
-                // game load) is torn down (nativeClose + nativeInit —
-                // nativeClose drops the JNI activity ref, so the
-                // retry re-inits) and the other core is tried in the
-                // same launch. A native crash kills the process, so
-                // it cannot fall back here — the next launch reads
-                // the attempt record instead (see onCreate).
-                val attempts = if (coreChoice == "parallel") listOf("parallel", "mupen") else listOf("mupen")
-                var loadedCore: String? = null
-                var lastReason = ""
-                for (core in attempts) {
-                    if (tryLoadCore(core, gamePath)) {
-                        loadedCore = core
-                        break
-                    }
-                    lastReason = lastErrorOr("")
-                    if (core != attempts.last()) {
-                        val next = attempts[attempts.indexOf(core) + 1]
-                        Log.i(TAG, coreDisplay(core) + " failed (" + lastReason + "); falling back to " + coreDisplay(next))
-                        speakAndToast(coreDisplay(core) + " could not start this game. Trying " + coreDisplay(next) + ".")
-                        try {
-                            nativeClose()
-                        } catch (e: Exception) {
-                            Log.w(TAG, "close after failed core", e)
-                        }
-                        if (!nativeInit(this)) {
-                            lastReason = lastErrorOr("The Nintendo 64 player could not start.")
-                            break
-                        }
-                    }
+                // v2.1.11: Parallel only — a single load attempt.
+                // A clean failure is this launch's recorded failure
+                // (the exception is caught by the thread's handler
+                // and reported like the other load failures above);
+                // there is no second core to fall back to.
+                if (!tryLoadCore(gamePath)) {
+                    throw IllegalStateException(lastErrorOr("The game could not be loaded."))
                 }
-                val effectiveCore = loadedCore ?: throw IllegalStateException(
-                    if (attempts.size > 1) {
-                        "Parallel and Mupen could not start the game." + if (lastReason.isNotEmpty()) " $lastReason" else ""
-                    } else {
-                        lastErrorOr("The game could not be loaded.")
-                    }
-                )
                 // The game's real picture shape is known now (AV
                 // geometry); re-fit the screen to it. Most games are
                 // 4:3, the default used for the first fit, so this
@@ -613,11 +567,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 val fps = nativeGetFps().let { if (it > 0) it else 60.0 }
                 val sampleRate = nativeGetSampleRate().let { if (it > 0) it.toInt() else 44100 }
                 runOnUiThread { startAudio(sampleRate) }
-                // Name the core aloud only when a fallback picked it
-                // (in-process or next-launch): a plain Parallel
-                // launch speaks exactly as before.
-                val fellBack = effectiveCore != requestedCore
-                speak("Now playing $gameTitle, Nintendo 64" + (if (fellBack) ", " + coreDisplay(effectiveCore) + " core" else "") + ". " + controlSummary())
+                speak("Now playing $gameTitle, Nintendo 64. " + controlSummary())
                 running.set(true)
                 setLoadStage("running")
                 mainHandler.removeCallbacks(startWatchdog)
@@ -779,98 +729,47 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         pendingSpeak = text
     }
 
-    /** Display name for a core id ("mupen" -> "Mupen"), used in
-     * spoken / reported outcomes so a failure names the core tried. */
-    private fun coreDisplay(core: String): String {
-        return if (core == "mupen") "Mupen" else "Parallel"
-    }
-
-    // Next-launch fallback record (v1.5.0): "core|title|timeMillis"
-    // in the same "lynxos-retro" prefs the player already uses for
-    // its load-stage / bridge-step breadcrumbs. Written when a core
-    // attempt starts, cleared on any clean end (finishPlayer — a
-    // reported outcome always ends there). Only a silent death
-    // (native crash: the process dies, finishPlayer never runs)
-    // leaves it behind, so its presence means "the previous launch
-    // of this game on this core died without saying anything". The
-    // title sits between the first and last "|" so a "|" inside a
-    // game title cannot break the parse.
-    private fun recordCoreAttempt(core: String) {
-        try {
-            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
-                .putString("n64LastCoreAttempt", "$core|$gameTitle|${System.currentTimeMillis()}").apply()
-        } catch (e: Exception) {
-        }
-    }
-
-    private fun clearCoreAttempt() {
-        try {
-            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
-                .remove("n64LastCoreAttempt").apply()
-        } catch (e: Exception) {
-        }
-    }
-
-    private fun previousLaunchDiedSilently(core: String, title: String): Boolean {
+    /** Load the game on the Parallel core (v2.1.11: the only N64
+     * core): copy the .so, load it, set its options, load the game.
+     * Returns false on any clean failure (the reason is in
+     * nativeGetLastError); a native crash kills the process instead
+     * of returning. Any Throwable from the copy or the option calls
+     * is a clean failure too. The caller reports the failure as this
+     * launch's outcome — there is no second core to fall back to. */
+    private fun tryLoadCore(gamePath: String): Boolean {
         return try {
-            val rec = getSharedPreferences("lynxos-retro", MODE_PRIVATE)
-                .getString("n64LastCoreAttempt", null) ?: return false
-            val firstPipe = rec.indexOf('|')
-            val lastPipe = rec.lastIndexOf('|')
-            firstPipe > 0 && lastPipe > firstPipe &&
-                rec.substring(0, firstPipe) == core &&
-                rec.substring(firstPipe + 1, lastPipe) == title
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /** One load attempt with one core: copy the .so, load it, set
-     * its options, load the game. Returns false on any clean
-     * failure (the reason is in nativeGetLastError); a native crash
-     * kills the process instead of returning. Any Throwable from
-     * the copy or the option calls is a clean failure too, so the
-     * caller can fall back to the other core. */
-    private fun tryLoadCore(core: String, gamePath: String): Boolean {
-        return try {
-            setLoadStage("copying the " + coreDisplay(core) + " game core")
-            val coreFile = ensureCoreFile(core)
-            recordCoreAttempt(core)
+            setLoadStage("copying the Parallel game core")
+            val coreFile = ensureCoreFile()
             val systemDir = File(filesDir, "native-system").apply { mkdirs() }.absolutePath
             val saveDir = File(filesDir, "native-saves").apply { mkdirs() }.absolutePath
-            setLoadStage("loading the " + coreDisplay(core) + " game core")
+            setLoadStage("loading the Parallel game core")
             if (!nativeLoadCore(coreFile.absolutePath, systemDir, saveDir)) {
-                Log.w(TAG, coreDisplay(core) + " core failed to load: " + lastErrorOr(""))
+                Log.w(TAG, "Parallel core failed to load: " + lastErrorOr(""))
                 return false
             }
-            setLoadStage("setting " + coreDisplay(core) + " game options")
-            applyCoreOptions(core)
+            setLoadStage("setting Parallel game options")
+            applyCoreOptions()
             setLoadStage("loading the game")
             if (!nativeLoadGame(gamePath, gameTitle)) {
-                Log.w(TAG, coreDisplay(core) + " game load failed: " + lastErrorOr(""))
+                Log.w(TAG, "Parallel game load failed: " + lastErrorOr(""))
                 return false
             }
             true
         } catch (e: Throwable) {
-            Log.w(TAG, coreDisplay(core) + " load attempt failed", e)
+            Log.w(TAG, "Parallel load attempt failed", e)
             false
         }
     }
 
-    /** Copies the bundled core .so from assets to internal storage (dlopen needs a real file). */
-    private fun ensureCoreFile(coreChoice: String): File {
+    /** Copies the bundled Parallel core .so from assets to internal storage (dlopen needs a real file). */
+    private fun ensureCoreFile(): File {
         val dir = File(filesDir, "native-cores")
         dir.mkdirs()
-        val (asset, name) = if (coreChoice == "mupen") {
-            CORE_MUPEN_ASSET to CORE_MUPEN_NAME
-        } else {
-            CORE_PARALLEL_ASSET to CORE_PARALLEL_NAME
-        }
-        val out = File(dir, name)
+        val out = File(dir, CORE_PARALLEL_NAME)
         val ver = File(dir, "version.txt")
         val current = try { ver.readText() } catch (e: Exception) { "" }
         if (!out.exists() || current != CORE_VERSION) {
-            assets.open(asset).use { input ->
+            assets.open(CORE_PARALLEL_ASSET).use { input ->
                 FileOutputStream(out).use { output -> input.copyTo(output) }
             }
             ver.writeText(CORE_VERSION)
@@ -878,28 +777,11 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         return out
     }
 
-    /** Core options, set before loadGame (the cores only read them then).
-     * Every key and value below was verified against the core's own
-     * libretro_core_options.h and the shipped .so. */
-    private fun applyCoreOptions(core: String) {
-        if (core == "mupen") {
-            // v1.5.0: every key and value verified against the
-            // shipped mupen64plus_next_gles3 .so (strings-grep of
-            // the downloaded buildbot file, sha256 41e3733b…) and
-            // upstream libretro_core_options.h. NOTE:
-            // ThreadedRenderer takes "True"/"False" — the core
-            // parses it with strcmp(value, "True") — NOT
-            // "enabled"/"disabled", which would silently parse as
-            // off. There is no "gfxplugin-accuracy" key in Mupen
-            // (that is a Parallel-only key); the fast-plugin lever
-            // here is rdp-plugin gliden64.
-            nativeSetOption("mupen64plus-43screensize", "320x240")
-            nativeSetOption("mupen64plus-rdp-plugin", "gliden64")
-            nativeSetOption("mupen64plus-rsp-plugin", "hle")
-            nativeSetOption("mupen64plus-cpucore", "dynamic_recompiler")
-            nativeSetOption("mupen64plus-ThreadedRenderer", "True")
-            return
-        }
+    /** Core options, set before loadGame (the core only reads them
+     * then). Every key and value below was verified against the
+     * Parallel core's own libretro_core_options.h and the
+     * shipped .so. */
+    private fun applyCoreOptions() {
         nativeSetOption("parallel-n64-gfxplugin", "glide64")
         nativeSetOption("parallel-n64-gfxplugin-accuracy", "low")
         nativeSetOption("parallel-n64-rspplugin", "hle")
@@ -1407,11 +1289,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // already recorded): clear the launch marker so MainActivity
         // does not announce this return as a silent crash.
         try { MainActivity.clearPlayerLaunchMarker() } catch (e: Exception) { }
-        // v1.5.0: this was a clean end, not a silent death — clear
-        // the core-attempt record so the next launch retries the
-        // first-choice core. A native crash never reaches here, so
-        // its record survives for the next-launch fallback.
-        clearCoreAttempt()
         running.set(false)
         mainHandler.removeCallbacks(exitRunnable)
         mainHandler.removeCallbacks(startWatchdog)

@@ -477,7 +477,15 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 "pcsx_rearmed_icache_emulation" -> "disabled"
                 "pcsx_rearmed_dithering" -> "disabled"
                 "pcsx_rearmed_spu_interpolation" -> "off"
-                "pcsx_rearmed_drc" -> "enabled"
+                // v2.1.11: the dynamic recompiler (speed booster)
+                // stays OFF. With the real SCPH-1001 BIOS installed,
+                // Crash Bandicoot still died in v2.1.10 with signal
+                // 11 at fault 0x120, the faulting frames in the
+                // dynarec's own generated code, while the sound ran
+                // at 58 fps and no picture frame was ever presented.
+                // Interpreting is slower but has no generated code
+                // to crash in.
+                "pcsx_rearmed_drc" -> "disabled"
                 "pcsx_rearmed_neon_enhancement_enable" -> "disabled"
                 "pcsx_rearmed_neon_enhancement_texture" -> "disabled"
                 else -> null
