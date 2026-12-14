@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.11'
+        default: '2.1.12'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '73'
+        default: '74'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation runs without the crashing speed booster, and Nintendo 64 runs on the Parallel engine only.'
+        default: 'The November Parallel engine is restored and locked in, so Nintendo 64 fills the screen again.'
 
 jobs:
   build:
@@ -58,17 +58,26 @@ jobs:
           sha256sum app/src/main/assets/native/pcsx_rearmed_libretro_android.so
           ls -la app/src/main/assets/native
 
-      - name: Fetch native N64 core (Parallel)
+      - name: Bundle pinned N64 core (Parallel, November build)
         # v2.1.11: Parallel is the ONLY N64 core. Mupen was removed
         # entirely — it crashed on Justin's phone at "core graphics
         # started" again and again, and the rotation that kept
         # sending games back to it is gone.
+        # v2.1.12: the Parallel core is NO LONGER downloaded from the
+        # buildbot "latest" nightly. That floating download silently
+        # swapped the core between the November and December builds,
+        # and the December build's GLideN64 stopped scaling its
+        # picture to the window (small picture in the corner). The
+        # known-good November core now lives in this repo at
+        # cores/parallel_n64_libretro_android.so (extracted from the
+        # v1.6.2 APK), and the build FAILS if the bundled file's
+        # hash is not the pinned one. Unlike the old nightly hash
+        # pins (runs #34/#35), this hash can never drift, because
+        # the file itself is checked in.
         run: |
           mkdir -p app/src/main/assets/native
-          curl -sL --retry 3 --retry-delay 5 -o /tmp/parallel_n64.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/parallel_n64_libretro_android.so.zip"
-          unzip -t /tmp/parallel_n64.zip
-          unzip -o -j /tmp/parallel_n64.zip -d app/src/main/assets/native
-          sha256sum app/src/main/assets/native/parallel_n64_libretro_android.so
+          cp cores/parallel_n64_libretro_android.so app/src/main/assets/native/parallel_n64_libretro_android.so
+          echo "b9cbebbd05efc82a6bdfeb6612765e73daffe27b77ef6915ecc668825406e55d  app/src/main/assets/native/parallel_n64_libretro_android.so" | sha256sum -c -
           ls -la app/src/main/assets/native
 
       - name: Fetch native 2D cores
