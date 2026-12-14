@@ -40,8 +40,8 @@
      v1.5.0 page): dark cards in the current library look, the
      record text near-white and copyable; the crash record
      keeps its line breaks and scrolls past a cap. */
-  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
-  #lastPlayerClose, #ps1AudioDiag { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
+  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #lastPlayerClose, #ps1AudioDiag, #n64ScreenReport { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
   #lastN64Crash, #lastMainCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   #gameList li { display: flex; flex-direction: column; }
@@ -88,7 +88,7 @@
   body.tv h2 { font-size: 38px; }
   body.tv button { font-size: 28px; min-height: 76px; padding: 16px 28px; }
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
-  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag { font-size: 22px; }
+  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport { font-size: 22px; }
   body.tv #gameList { grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 22px; }
   body.tv .game-card { min-height: 170px; padding: 26px; }
   body.tv .game-options { min-height: 64px; font-size: 24px; }
@@ -149,6 +149,10 @@
     <div id="ps1AudioDiagWrap" hidden>
       <p id="ps1AudioDiag" role="status"></p>
       <button type="button" id="dismissPs1DiagBtn">Dismiss</button>
+    </div>
+    <div id="n64ScreenReportWrap" hidden>
+      <p id="n64ScreenReport" role="status"></p>
+      <button type="button" id="dismissN64ScreenBtn">Dismiss</button>
     </div>
     <ul id="gameList" role="list"></ul>
     <p id="emptyState" class="note" hidden></p>
@@ -555,6 +559,7 @@
       refreshLastN64Crash();
       refreshLastMainCrash();
       refreshPs1AudioDiag();
+      refreshN64ScreenReport();
     }
   }
 
@@ -711,6 +716,43 @@
       }
     } catch (e) {}
     var el = $('ps1AudioDiag'), wrap = $('ps1AudioDiagWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Screen measurement (v2.1.14): the N64 player persists one
+  // line per launch that ran — fitted view size, native window
+  // size, core-reported geometry, the viewport that was set —
+  // so the small-picture fault gets measured on the device
+  // instead of guessed at. Shown as stored, with the same
+  // Dismiss as the other blocks; like the diag lines it is NOT
+  // cleared when a game starts (the next N64 launch overwrites
+  // it when that launch ends).
+  function refreshN64ScreenReport() {
+    try {
+      var el = $('n64ScreenReport'), wrap = $('n64ScreenReportWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastN64ScreenReport) {
+        record = window.LynxosRetro.getLastN64ScreenReport() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearN64ScreenReport() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastN64ScreenReport) {
+        window.LynxosRetro.clearLastN64ScreenReport();
+      }
+    } catch (e) {}
+    var el = $('n64ScreenReport'), wrap = $('n64ScreenReportWrap');
     if (el) el.textContent = '';
     if (wrap) wrap.hidden = true;
   }
@@ -2976,6 +3018,7 @@
     refreshLastN64Crash();
     refreshLastMainCrash();
     refreshPs1AudioDiag();
+    refreshN64ScreenReport();
     updateBiosStatus();
 
     $('tvMenuBtn').addEventListener('click', openTvMenu);
@@ -2986,6 +3029,7 @@
     $('dismissLastCrashBtn').addEventListener('click', clearLastN64Crash);
     $('dismissLastMainCrashBtn').addEventListener('click', clearLastMainCrash);
     $('dismissPs1DiagBtn').addEventListener('click', clearPs1AudioDiag);
+    $('dismissN64ScreenBtn').addEventListener('click', clearN64ScreenReport);
     $('addGameBtn').addEventListener('click', goAddGame);
     $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('addSaveBtn').addEventListener('click', addGame);

@@ -86,7 +86,14 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // 2026 nightly arm64-v8a builds from the libretro buildbot
         // (all verified 64-bit ELF before shipping); PS1 keeps its
         // core here for the (currently menu-hidden) psx path.
-        private const val CORE_VERSION = "3"
+        // v2.1.14: every core is now the pinned November build
+        // checked into the repo under cores/ (the December "latest"
+        // nightlies drifted — the December Genesis Plus GX build
+        // outputs digital silence). Bumped 3 -> 4 so devices
+        // re-copy the pinned cores on first launch after update;
+        // the per-core "<name>.version" files plus the asset-size
+        // check in ensureCoreFile do the rest.
+        private const val CORE_VERSION = "4"
         private fun coreForSystem(system: String): Pair<String, String>? = when (system) {
             "nes" -> "native/fceumm_libretro_android.so" to "fceumm_libretro_android.so"
             "snes" -> "native/snes9x_libretro_android.so" to "snes9x_libretro_android.so"

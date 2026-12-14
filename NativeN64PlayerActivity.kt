@@ -131,6 +131,16 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // thread, read on the UI thread.
     @Volatile
     private var gameAspect = 4f / 3f
+    // Screen measurement (v2.1.14): the fitted SurfaceView size in
+    // pixels, recorded at creation and on every fitGameSurface()
+    // pass. Read once when the player closes to compose the
+    // "Nintendo 64 screen report" line for the library screen
+    // (view vs window vs core geometry vs viewport — the numbers
+    // that settle where the small-picture fault lives).
+    @Volatile
+    private var fittedViewW = 0
+    @Volatile
+    private var fittedViewH = 0
     private var audioTrack: AudioTrack? = null
     // Audio queue (v1.4.11): the core thread OFFERS batches here and
     // never blocks on the speaker; a dedicated audio thread drains
@@ -323,6 +333,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeGetFps(): Double
     private external fun nativeGetSampleRate(): Double
     private external fun nativeGetAspectRatio(): Float
+    private external fun nativeGetScreenReport(): String
     private external fun nativeSetButton(id: Int, pressed: Boolean)
     private external fun nativeSetAnalog(index: Int, x: Int, y: Int)
     private external fun nativeGetLastError(): String
@@ -404,6 +415,27 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    /** Screen measurement (v2.1.14): compose this launch's screen
+     * report — fitted view size (here), window size, core-reported
+     * geometry and the viewport that was set (from the bridge) —
+     * and persist it for the library screen, same prefs-backed
+     * pattern as the audio diag line. Called once from
+     * finishPlayer(), when every value is final; a launch that
+     * dies in native code leaves the crash report instead. */
+    private fun reportScreenReport() {
+        try {
+            val nativePart = try { nativeGetScreenReport() } catch (e: Exception) { "" }
+            if (nativePart.isEmpty()) return
+            val aspect = try { nativeGetAspectRatio() } catch (e: Exception) { 0f }
+            val aspectText = if (aspect > 0) String.format(Locale.US, "%.2f", aspect) else "?"
+            val text = "Nintendo 64 screen report: view ${fittedViewW}x$fittedViewH, " +
+                "$nativePart, aspect $aspectText."
+            MainActivity.reportN64ScreenReport(text)
+        } catch (e: Exception) {
+            Log.w(TAG, "report screen report failed", e)
+        }
+    }
+
     // ----- Surface lifecycle -----
 
     override fun surfaceCreated(holder: SurfaceHolder) {
@@ -458,6 +490,8 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         if (sw <= 0 || sh <= 0) return
         val aspect = if (gameAspect > 0) gameAspect else 4f / 3f
         val (w, h) = fittedSize(sw, sh, aspect)
+        fittedViewW = w
+        fittedViewH = h
         val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams
         if (lp != null && lp.width == w && lp.height == h) return
         surfaceView.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
@@ -519,6 +553,8 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         val dm = resources.displayMetrics
         val startAspect = if (gameAspect > 0) gameAspect else 4f / 3f
         val (fitW, fitH) = fittedSize(dm.widthPixels, dm.heightPixels, startAspect)
+        fittedViewW = fitW
+        fittedViewH = fitH
         root.addView(surfaceView, FrameLayout.LayoutParams(fitW, fitH, Gravity.CENTER))
         setContentView(root)
         addTouchOverlay(root)
@@ -1287,6 +1323,11 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun finishPlayer() {
         if (closed.getAndSet(true)) return
+        // Screen measurement (v2.1.14): persist this launch's
+        // screen report before anything is torn down — but only
+        // if the game actually ran, so a failed launch cannot
+        // overwrite a good report with zeros.
+        if (running.get()) reportScreenReport()
         mainHandler.removeCallbacks(finishPlayerRunnable)
         // A deliberate exit (or a reported failure, whose outcome is
         // already recorded): clear the launch marker so MainActivity

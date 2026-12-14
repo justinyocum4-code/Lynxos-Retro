@@ -990,11 +990,29 @@ static bool prewarm_gl(void) {
  * prewarm list already guarantees it exists once a context is up). */
 typedef void (*lynxos_gl_viewport_t)(int, int, int, int);
 
+/* Screen measurement (v2.1.14): the window size and the viewport
+ * size used by the most recent set_full_window_viewport call,
+ * kept so nativeGetScreenReport can hand the real numbers to the
+ * player after a launch (the library screen shows them as the
+ * "Nintendo 64 screen report" line). Three screen fixes in a row
+ * (v2.1.10 geometry, v2.1.12 core restore, v2.1.13 viewport) did
+ * not change the small picture on Justin's phone, and every link
+ * of the size chain that app code controls — fitted view, window,
+ * geometry readback, viewport — checks out in source; what the
+ * core does with the viewport inside its own binary is the one
+ * link only a device measurement can settle. */
+static int g_viewport_w;
+static int g_viewport_h;
+static int g_window_w;
+static int g_window_h;
+
 static void set_full_window_viewport(void) {
     if (!g_window) return;
     int w = ANativeWindow_getWidth(g_window);
     int h = ANativeWindow_getHeight(g_window);
     if (w <= 0 || h <= 0) return;
+    g_window_w = w;
+    g_window_h = h;
     lynxos_gl_viewport_t gl_viewport =
         (lynxos_gl_viewport_t)eglGetProcAddress("glViewport");
     if (!gl_viewport) {
@@ -1002,6 +1020,8 @@ static void set_full_window_viewport(void) {
         return;
     }
     gl_viewport(0, 0, w, h);
+    g_viewport_w = w;
+    g_viewport_h = h;
     LOGI("viewport set to the full window: %dx%d", w, h);
 }
 
@@ -1802,6 +1822,30 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeGetAspectRatio(JNIEnv *en
     if (g_av.geometry.base_width > 0 && g_av.geometry.base_height > 0)
         return (float)g_av.geometry.base_width / (float)g_av.geometry.base_height;
     return 4.0f / 3.0f;
+}
+
+/* Screen measurement (v2.1.14): the native half of the screen
+ * report — the ANativeWindow size and the viewport size recorded
+ * by set_full_window_viewport, plus the core-reported geometry
+ * from g_av. Stored values only (never a live window call), so
+ * the player can read this safely while it is closing. The
+ * Kotlin side adds the fitted view size and the aspect and
+ * persists the composed line for the library screen. */
+JNIEXPORT jstring JNICALL
+Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeGetScreenReport(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    /* No context was ever created (the launch failed before
+     * graphics): report nothing, so a failed launch cannot
+     * overwrite a good report with zeros. */
+    if (g_viewport_w <= 0 || g_viewport_h <= 0) return (*env)->NewStringUTF(env, "");
+    char buf[160];
+    snprintf(buf, sizeof buf,
+             "window %dx%d, core %ux%u (max %ux%u), viewport %dx%d",
+             g_window_w, g_window_h,
+             g_av.geometry.base_width, g_av.geometry.base_height,
+             g_av.geometry.max_width, g_av.geometry.max_height,
+             g_viewport_w, g_viewport_h);
+    return (*env)->NewStringUTF(env, buf);
 }
 
 JNIEXPORT void JNICALL
