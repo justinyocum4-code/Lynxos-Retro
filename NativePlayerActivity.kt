@@ -295,6 +295,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private val diagVideoCallbackNanos = AtomicLong(0)
     private val diagDrawNanos = AtomicLong(0)
     private val diagPresentedWindow = AtomicInteger(0)
+    // v2.1.13: loudest sample (absolute value) seen in the current
+    // diagnostics window. Splits a silent game into three provable
+    // cases on the next device test: no batches at all (the core
+    // never delivered), batches flowing with peak 0 (the core is
+    // producing digital silence), or a real peak with nothing at
+    // the speaker (the fault is downstream — queue, drain, track).
+    private val diagPeakAbs = AtomicInteger(0)
 
     // Video-state diagnostics: frames the core delivered vs frames
     // actually posted to the surface. If the game runs (sound) but
@@ -553,6 +560,18 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             try {
                 audioBatchesReceived.incrementAndGet()
                 audioFramesReceived.addAndGet(frames.toLong())
+                // v2.1.13: fold this batch's loudest sample into
+                // the diagnostics window's peak (see diagPeakAbs).
+                // ~1,500 shorts a batch — a plain scan is cheap
+                // next to the defensive copy below.
+                var peak = 0
+                val n = minOf(frames * 2, samples.size)
+                for (i in 0 until n) {
+                    val v = samples[i].toInt()
+                    val a = if (v < 0) -v else v
+                    if (a > peak) peak = a
+                }
+                if (peak > 0) diagPeakAbs.accumulateAndGet(peak) { a, b -> maxOf(a, b) }
                 val copy = samples.copyOf(frames * 2)
                 synchronized(audioLock) {
                     while (audioQueue.size >= AUDIO_QUEUE_MAX_BATCHES) audioQueue.removeFirst()
@@ -712,7 +731,12 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
 
     /** Forwards one audio-diagnostics line to the page (same
      * prefs-backed pattern as the Last-game line); MainActivity owns
-     * the storage, this just forwards. */
+     * the storage, this just forwards. The "PS1" in the bridge names
+     * is historical (v1.4.12): the line is produced for EVERY system
+     * this player runs — v2.1.13 leans on that for the Sega silence
+     * investigation, where the peak= field (see diagPeakAbs) is the
+     * number that separates a core producing no sound from this
+     * player losing sound it was given. */
     private fun reportAudioDiag(text: String) {
         try {
             MainActivity.reportPS1AudioDiag(text)
@@ -1052,6 +1076,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     val cbNanos = diagVideoCallbackNanos.getAndSet(0)
                     val drawNanos = diagDrawNanos.getAndSet(0)
                     val presentedWindow = diagPresentedWindow.getAndSet(0)
+                    val peakAbs = diagPeakAbs.getAndSet(0)
                     val coreMs = if (diagFramesRun > 0)
                         (runNanos - cbNanos).toDouble() / diagFramesRun / 1_000_000.0 else 0.0
                     val videoMs = if (presentedWindow > 0)
@@ -1059,7 +1084,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     val presentedFps = (presentedWindow / elapsedSec).toInt()
                     val coreMsStr = String.format(Locale.US, "%.1f", coreMs)
                     val videoMsStr = String.format(Locale.US, "%.1f", videoMs)
-                    val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, presentedFps=$presentedFps, coreMs=$coreMsStr, videoMs=$videoMsStr"
+                    val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, presentedFps=$presentedFps, coreMs=$coreMsStr, videoMs=$videoMsStr, peak=$peakAbs"
                     Log.i(TAG, "audio diag: $diag")
                     reportAudioDiag(diag)
                     diagFramesRun = 0
