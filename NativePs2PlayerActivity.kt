@@ -39,8 +39,10 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * Runs the prebuilt Play! libretro core (play_libretro_android.so)
  * as real ARM code through a custom JNI bridge (lynxos_ps2_jni.c)
- * with EGL: the core renders straight into this Activity's
- * SurfaceView. Play! renders ONLY through libretro hardware
+ * with EGL: the core renders into the bridge's own framebuffer,
+ * which the bridge scales onto this Activity's full-screen,
+ * landscape SurfaceView (v2.0.6). Play! renders ONLY through
+ * libretro hardware
  * rendering (RETRO_ENVIRONMENT_SET_HW_RENDER, OpenGL ES 3), which
  * libretro-kmp cannot service — the same wall that produced the
  * custom N64 player — so this player mirrors that player's
@@ -163,15 +165,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private lateinit var surfaceView: SurfaceView
-    private lateinit var rootLayout: FrameLayout
 
-    // The game's picture shape (width / height), from the core's AV
-    // geometry once the game is loaded. Starts at 4:3 — the shape
-    // most PS2 games use — so the first fit (before the core
-    // loads) is already right in practice. Written on the core
-    // thread, read on the UI thread.
-    @Volatile
-    private var gameAspect = 4f / 3f
     private var audioTrack: AudioTrack? = null
     // Audio queue (v1.4.11): the core thread OFFERS batches here and
     // never blocks on the speaker; a dedicated audio thread drains
@@ -268,6 +262,19 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
                 .putString("playerBridgeStep", step).commit()
         } catch (e: Exception) {}
+        /* v2.0.6: a game that reaches "game running" (the bridge
+         * records the step when the first frame is presented, once
+         * per load) has outrun whatever failure the stored report
+         * describes — clear the durable lastGameReport store, so a
+         * stale failure stops resurfacing on the library screen
+         * after a successful play. The manual Dismiss on the report
+         * screen is unchanged; this only fires on a proven run. */
+        if (step == "game running") {
+            try {
+                getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                    .remove("lastGameReport").apply()
+            } catch (e: Exception) {}
+        }
     }
 
     /* F3 (v1.4.7): finishPlayer() stops and shuts down TTS, which
@@ -366,7 +373,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeRunFrame(): Boolean
     private external fun nativeGetFps(): Double
     private external fun nativeGetSampleRate(): Double
-    private external fun nativeGetAspectRatio(): Float
     private external fun nativeSetButton(id: Int, pressed: Boolean)
     private external fun nativeSetAnalog(index: Int, x: Int, y: Int)
     private external fun nativeGetLastError(): String
@@ -456,56 +462,17 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        // The screen size changed (rotation / resize): re-fit the
-        // game surface to the screen. The EGL window surface tracks
-        // the SurfaceView's size, so no context recreation is needed.
-        fitGameSurface()
+        // The screen size changed (rotation / resize). Nothing to
+        // do here (v2.0.6): the SurfaceView is full-screen and the
+        // native bridge reads the window's actual size on every
+        // frame and fits its presentation blit to it, so a resize
+        // lands on the next frame by itself. The EGL window surface
+        // tracks the SurfaceView's size, so no context recreation
+        // is needed either.
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         nativeSetSurface(null)
-    }
-
-    /** The fitted game-surface size for a screen of sw x sh: the
-     * picture shape (aspect) fitted inside the screen. Shared by
-     * the creation-time size in onCreate and fitGameSurface() so
-     * the two can never disagree. */
-    private fun fittedSize(sw: Int, sh: Int, aspect: Float): Pair<Int, Int> {
-        // Fit inside the screen: width-limited when the screen is
-        // narrower than the picture shape, height-limited otherwise.
-        return if (sw.toFloat() / sh.toFloat() > aspect) {
-            (sh * aspect).toInt() to sh
-        } else {
-            sw to (sw / aspect).toInt()
-        }
-    }
-
-    /** Size the game SurfaceView to the game's picture shape, fitted
-     * inside the screen and centered (v1.4.10). The core draws its
-     * own 4:3 frame bottom-anchored into whatever window it is
-     * given, so a full-screen portrait window left the picture at
-     * the bottom with black above it. A window already shaped to
-     * the picture fills completely, and centering it puts the black
-     * bars evenly around it instead of all on one side. The
-     * SurfaceView is sized to the fit at creation (v1.4.14), so
-     * the EGL surface is already the right size when the core's GL
-     * init runs during load — no resize lands inside
-     * retro_load_game or the deferred context_reset. This re-fits
-     * it when the game loads (real aspect from AV geometry) and
-     * on every surface size change. The touch overlay is positioned
-     * against the full screen and is untouched by this — only the
-     * SurfaceView moves. */
-    private fun fitGameSurface() {
-        if (!::rootLayout.isInitialized || !::surfaceView.isInitialized) return
-        val sw = rootLayout.width
-        val sh = rootLayout.height
-        if (sw <= 0 || sh <= 0) return
-        val aspect = if (gameAspect > 0) gameAspect else 4f / 3f
-        val (w, h) = fittedSize(sw, sh, aspect)
-        val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams
-        if (lp != null && lp.width == w && lp.height == h) return
-        surfaceView.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
-        Log.i(TAG, "fit game surface ${w}x$h in ${sw}x$sh (aspect $aspect)")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -537,7 +504,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val root = FrameLayout(this)
-        rootLayout = root
         root.setBackgroundColor(Color.BLACK)
         surfaceView = SurfaceView(this)
         // NO background on the SurfaceView itself: an opaque
@@ -548,23 +514,23 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         // black is fine — only the SurfaceView's own background
         // kills the hole.
         surfaceView.holder.addCallback(this)
-        // Size the SurfaceView to the fitted 4:3 rect at creation
-        // (v1.4.14): the core's GL init runs during load, inside
-        // nativeLoadGame (retro_load_game + the deferred
-        // context_reset), so the surface must already be the right
-        // size when load starts. The old root.post fit call
-        // resized it from full-screen just after creation, destroying
-        // and recreating the surface — on the TV's slower timing
-        // that destroy could land inside load and kill GL init.
-        // Display metrics are the screen size here (fullscreen TV);
-        // surfaceChanged re-fits against the measured root if they
-        // ever differ, as before. gameAspect is still the 4:3
-        // default at this point (the core reports the real one
-        // only after load).
-        val dm = resources.displayMetrics
-        val startAspect = if (gameAspect > 0) gameAspect else 4f / 3f
-        val (fitW, fitH) = fittedSize(dm.widthPixels, dm.heightPixels, startAspect)
-        root.addView(surfaceView, FrameLayout.LayoutParams(fitW, fitH, Gravity.CENTER))
+        // The SurfaceView is FULL-SCREEN (v2.0.6). The v1.4.10-era
+        // design sized the view itself to the fitted picture rect,
+        // because the core drew its frame 1:1 into whatever window
+        // it was given — workable for the N64 cores, which scale to
+        // their window, but Play! presents at its own frame size
+        // regardless (the libretro contract has the FRONTEND scale
+        // a frame-sized framebuffer to the window). The bridge now
+        // owns that scaling: the core renders into a frame-sized
+        // FBO and the bridge blits it into this window fit-centre,
+        // reading the window's actual size every frame. A fixed
+        // full-screen view also means no resize can land inside
+        // retro_load_game or the deferred context_reset (the
+        // v1.4.14 hazard), and the activity is landscape (manifest),
+        // so the window shape is stable from creation.
+        root.addView(surfaceView, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
         addTouchOverlay(root)
 
@@ -602,17 +568,9 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 if (!tryLoadCore(coreAsset, gamePath)) {
                     throw IllegalStateException(kotlinLoadError ?: lastErrorOr("The game could not be loaded."))
                 }
-                // The game's real picture shape is known now (AV
-                // geometry); re-fit the screen to it. Most games are
-                // 4:3, the default used for the first fit, so this
-                // usually changes nothing.
-                try {
-                    val aspect = nativeGetAspectRatio()
-                    if (aspect > 0) gameAspect = aspect
-                } catch (e: Exception) {
-                    Log.w(TAG, "aspect read failed", e)
-                }
-                runOnUiThread { fitGameSurface() }
+                // No screen re-fit after load (v2.0.6): the bridge
+                // reads the core's aspect from the AV geometry
+                // itself and fits its presentation blit every frame.
                 val fps = nativeGetFps().let { if (it > 0) it else 60.0 }
                 val sampleRate = nativeGetSampleRate().let { if (it > 0) it.toInt() else 44100 }
                 runOnUiThread { startAudio(sampleRate) }
@@ -1270,9 +1228,13 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
 
         // D-pad, bottom-left: drives the stick AND the D-pad
         // buttons through refreshDpad, exactly like the remote.
-        // The tablet is held upright, so the top button feeds the
-        // token for game Up (KEYCODE_DPAD_RIGHT in the sideways
-        // remote map); the other three follow the same rotation.
+        // The buttons borrow the remote's key tokens, so the top
+        // button feeds the token that means game Up in the sideways
+        // remote map (KEYCODE_DPAD_RIGHT); the other three follow
+        // the same rotation. The pad is drawn upright and the
+        // player runs in landscape, so what you see is what you
+        // get: top is game up, bottom is game down, left and right
+        // are game left and right.
         val dpad = RelativeLayout(this)
         dpad.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
             Gravity.BOTTOM or Gravity.START).apply {
@@ -1368,13 +1330,18 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         val selectBtn = touchButton("Select", "Select button", 14f) { down ->
             nativeSetButton(JP_SELECT, down)
         }
-        selectBtn.layoutParams = LinearLayout.LayoutParams(dp(72), dp(48)).apply {
+        // Wider than the old 72 dp with tight side padding (v2.0.6):
+        // "Select" wrapped onto two lines at the old size. The
+        // label must stay whole — it is how the button is found.
+        selectBtn.setPadding(dp(4), 0, dp(4), 0)
+        selectBtn.layoutParams = LinearLayout.LayoutParams(dp(84), dp(48)).apply {
             rightMargin = dp(12)
         }
         val startBtn = touchButton("Start", "Start button", 14f) { down ->
             nativeSetButton(JP_START, down)
         }
-        startBtn.layoutParams = LinearLayout.LayoutParams(dp(72), dp(48))
+        startBtn.setPadding(dp(4), 0, dp(4), 0)
+        startBtn.layoutParams = LinearLayout.LayoutParams(dp(84), dp(48))
         midRow.addView(selectBtn)
         midRow.addView(startBtn)
         root.addView(midRow)
