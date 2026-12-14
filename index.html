@@ -1247,7 +1247,7 @@
   function playFolderGameDirect(game) {
     directPlayGame = game;
     var support = (game.support || []).map(function (s) {
-      return { name: s.name, docUri: s.docUri };
+      return { name: s.name, docUri: s.docUri, size: s.size || 0 };
     });
     var r = null;
     try {
