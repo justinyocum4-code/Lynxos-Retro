@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.7'
+        default: '2.1.8'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '69'
+        default: '70'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation folder games are filed and covered correctly, crash reports now show as text on the library screen, a Consoles menu replaces the tabs, and the gamepads are slimmer and more like a real controller.'
+        default: 'PlayStation disc games are recognized wherever their files sit in the folder, the library explains how each folder game was filed, and a game closed while loading now leaves a note instead of silence.'
 
 jobs:
   build:
@@ -1673,30 +1673,65 @@ jobs:
                              files (support rides along by name).
                              v2.1.7: the FILE pattern also accepts
                              an unquoted name; when no FILE line
-                             matches a folder file, same-folder
-                             disc files whose names start with the
-                             sheet's own stem are claimed instead
-                             (multi-file rips name their parts
-                             "<game> (Track 1)" and the like); and
-                             a sheet that still claims nothing is
-                             no longer skipped in silence — it
-                             lands in the warnings array the page
-                             shows on the library screen. */
+                             matches a folder file, disc files
+                             whose names start with the sheet's
+                             own stem are claimed instead (multi-
+                             file rips name their parts "<game>
+                             (Track 1)" and the like); and a sheet
+                             that still claims nothing is no
+                             longer skipped in silence — it lands
+                             in the notes array the page shows on
+                             the library screen.
+                             v2.1.8: matching is no longer fenced
+                             into the sheet's own folder. Every
+                             scanned file is indexed by its
+                             sanitised name across the whole tree
+                             first, and a sheet claims the files
+                             its FILE lines name wherever they
+                             sit (its own folder still wins a
+                             tie); the stem fallback reaches
+                             across the tree the same way. A game
+                             whose disc file was found in a
+                             different folder gets a note saying
+                             so. */
+                          java.util.Map<String, List<String[]>> byName = new java.util.HashMap<>();
+                          for (String[] d : docs) {
+                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(d[2])) continue;
+                              String key = safeFileName(d[1]).toLowerCase(Locale.US);
+                              List<String[]> bucket = byName.get(key);
+                              if (bucket == null) {
+                                  bucket = new ArrayList<>();
+                                  byName.put(key, bucket);
+                              }
+                              bucket.add(d);
+                          }
                           JSONArray games = new JSONArray();
-                          JSONArray warnings = new JSONArray();
+                          /* v2.1.8: the warnings array is now a
+                             general notes list — anything the
+                             library screen should explain about
+                             how a folder game was filed rides
+                             here, warnings included. */
+                          JSONArray notes = new JSONArray();
                           Set<String> claimed = new HashSet<>();
                           /* Folders (parent ids) that hold at
                              least one .cue, claimed or not — pass
                              2 must never file a disc file from
                              one of them as a Genesis game. */
                           Set<String> cueFolders = new HashSet<>();
+                          /* Sanitised names any sheet's FILE
+                             lines name, wherever the named file
+                             sits — pass 2 must never file one of
+                             them as a Genesis game either. */
+                          Set<String> cueNamed = new HashSet<>();
                           Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+(?:\"([^\"]+)\"|(\\S+))");
                           for (String[] d : docs) {
                               if (!"cue".equals(extOfName(d[1]))) continue;
                               cueFolders.add(d[4]);
                               Uri cueUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]);
                               String cueText = readDocText(cueUri, 256 * 1024);
-                              JSONArray support = new JSONArray();
+                              /* The names this sheet asks for,
+                                 sanitised, in sheet order. */
+                              List<String> wants = new ArrayList<>();
                               if (!cueText.isEmpty()) {
                                   for (String line : cueText.split("\\r\\n|\\n|\\r")) {
                                       Matcher m = fileLine.matcher(line);
@@ -1704,51 +1739,85 @@ jobs:
                                       String named = m.group(1) != null ? m.group(1) : m.group(2);
                                       if (named == null) continue;
                                       String want = safeFileName(named).toLowerCase(Locale.US);
-                                      for (String[] sib : docs) {
-                                          if (!sib[4].equals(d[4])) continue;
-                                          if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
-                                          JSONObject s = new JSONObject();
-                                          s.put("name", sib[1]);
-                                          /* v2.1.5: the disc file's size
-                                             rides along too, so a later
-                                             copy of it can be checked
-                                             against the scan like the
-                                             main file always was. */
-                                          s.put("size", Long.parseLong(sib[3]));
-                                          s.put("docUri", DocumentsContract
-                                              .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
-                                          support.put(s);
-                                          claimed.add(sib[0]);
-                                          break;
-                                      }
+                                      if (want.isEmpty() || wants.contains(want)) continue;
+                                      wants.add(want);
+                                      cueNamed.add(want);
                                   }
                               }
+                              JSONArray support = new JSONArray();
+                              /* Sanitised names already riding in
+                                 this sheet's support: the play
+                                 routes key companion files by
+                                 name, so two files with one name
+                                 cannot both ride — the first
+                                 claim wins. */
+                              Set<String> supportNames = new HashSet<>();
+                              boolean crossFolder = false;
+                              /* Exact names first: the sheet's
+                                 own folder wins, then anywhere
+                                 else in the tree. */
+                              for (String want : wants) {
+                                  List<String[]> bucket = byName.get(want);
+                                  if (bucket == null) continue;
+                                  String[] hit = null;
+                                  for (String[] cand : bucket) {
+                                      if (cand[4].equals(d[4])) { hit = cand; break; }
+                                  }
+                                  if (hit == null) hit = bucket.get(0);
+                                  JSONObject s = new JSONObject();
+                                  s.put("name", hit[1]);
+                                  /* v2.1.5: the disc file's size
+                                     rides along too, so a later
+                                     copy of it can be checked
+                                     against the scan like the
+                                     main file always was. */
+                                  s.put("size", Long.parseLong(hit[3]));
+                                  s.put("docUri", DocumentsContract
+                                      .buildDocumentUriUsingTree(treeUri, hit[0]).toString());
+                                  support.put(s);
+                                  supportNames.add(want);
+                                  claimed.add(hit[0]);
+                                  if (!hit[4].equals(d[4])) crossFolder = true;
+                              }
                               if (support.length() == 0) {
-                                  /* Fallback (v2.1.7): claim the
-                                     folder's unclaimed disc files
-                                     whose names start with the
-                                     sheet's own stem. */
+                                  /* Fallback (v2.1.7, widened in
+                                     v2.1.8): claim unclaimed disc
+                                     files whose names start with
+                                     the sheet's own stem — the
+                                     sheet's own folder first, then
+                                     the whole tree. */
                                   String stem = safeFileName(titleOfName(d[1])).toLowerCase(Locale.US);
                                   if (!stem.isEmpty()) {
-                                      for (String[] sib : docs) {
-                                          if (!sib[4].equals(d[4])) continue;
-                                          if (claimed.contains(sib[0])) continue;
-                                          String sibExt = extOfName(sib[1]);
-                                          if (!"bin".equals(sibExt) && !"img".equals(sibExt) && !"iso".equals(sibExt)) continue;
-                                          if (!safeFileName(sib[1]).toLowerCase(Locale.US).startsWith(stem)) continue;
-                                          JSONObject s = new JSONObject();
-                                          s.put("name", sib[1]);
-                                          s.put("size", Long.parseLong(sib[3]));
-                                          s.put("docUri", DocumentsContract
-                                              .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
-                                          support.put(s);
-                                          claimed.add(sib[0]);
+                                      for (int scope = 0; scope < 2 && support.length() == 0; scope++) {
+                                          for (String[] sib : docs) {
+                                              boolean sameFolder = sib[4].equals(d[4]);
+                                              if (scope == 0 && !sameFolder) continue;
+                                              if (scope == 1 && sameFolder) continue;
+                                              if (claimed.contains(sib[0])) continue;
+                                              String sibExt = extOfName(sib[1]);
+                                              if (!"bin".equals(sibExt) && !"img".equals(sibExt) && !"iso".equals(sibExt)) continue;
+                                              String sibKey = safeFileName(sib[1]).toLowerCase(Locale.US);
+                                              if (!sibKey.startsWith(stem)) continue;
+                                              if (supportNames.contains(sibKey)) continue;
+                                              JSONObject s = new JSONObject();
+                                              s.put("name", sib[1]);
+                                              s.put("size", Long.parseLong(sib[3]));
+                                              s.put("docUri", DocumentsContract
+                                                  .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
+                                              support.put(s);
+                                              supportNames.add(sibKey);
+                                              claimed.add(sib[0]);
+                                              if (!sameFolder) crossFolder = true;
+                                          }
                                       }
                                   }
                               }
                               if (support.length() == 0) {
-                                  warnings.put(titleOfName(d[1]) + ": the disc file named in its sheet could not be found in the folder.");
+                                  notes.put(titleOfName(d[1]) + ": the disc file named in its sheet could not be found in the folder.");
                                   continue;
+                              }
+                              if (crossFolder) {
+                                  notes.put(titleOfName(d[1]) + ": its disc file was found in a different folder of your ROMs folder.");
                               }
                               JSONObject g = new JSONObject();
                               g.put("title", titleOfName(d[1]));
@@ -1769,16 +1838,37 @@ jobs:
                              lookup and its play to the wrong
                              system entirely. A lone .bin with no
                              .cue beside it keeps the Genesis
-                             reading it has always had. */
+                             reading it has always had.
+                             v2.1.8: a .bin named by any sheet's
+                             FILE lines is protected the same way,
+                             wherever it sits; and a .bin no sheet
+                             claims or names whose size marks it
+                             as a CD image — an exact multiple of
+                             the 2352-byte CD sector, or simply
+                             bigger than any Genesis cartridge
+                             ever was — is filed as a PlayStation
+                             game in its own right, with the scan
+                             saying so in a note and the system
+                             named in the record itself. */
                           for (String[] d : docs) {
                               String ext = extOfName(d[1]);
                               if (!isFolderGameExt(ext)) continue;
                               if (claimed.contains(d[0])) continue;
-                              if ("bin".equals(ext) && cueFolders.contains(d[4])) continue;
+                              String forcedSystem = null;
+                              if ("bin".equals(ext)) {
+                                  if (cueFolders.contains(d[4])) continue;
+                                  if (cueNamed.contains(safeFileName(d[1]).toLowerCase(Locale.US))) continue;
+                                  long binSize = Long.parseLong(d[3]);
+                                  if (binSize > 0 && (binSize % 2352L == 0L || binSize > 16L * 1024L * 1024L)) {
+                                      forcedSystem = "psx";
+                                      notes.put(titleOfName(d[1]) + ": filed under PlayStation because its file is a CD disc image.");
+                                  }
+                              }
                               JSONObject g = new JSONObject();
                               g.put("title", titleOfName(d[1]));
                               g.put("name", d[1]);
                               g.put("ext", ext);
+                              if (forcedSystem != null) g.put("system", forcedSystem);
                               g.put("size", Long.parseLong(d[3]));
                               g.put("docUri", DocumentsContract
                                   .buildDocumentUriUsingTree(treeUri, d[0]).toString());
@@ -1787,7 +1877,7 @@ jobs:
                           }
                           out.put("ok", true);
                           out.put("games", games);
-                          out.put("warnings", warnings);
+                          out.put("notes", notes);
                       } catch (Exception e) {
                           try {
                               out.put("ok", false);
