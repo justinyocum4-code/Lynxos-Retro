@@ -480,6 +480,21 @@
     }
   };
 
+  // Called by the Android app when the native player closes, to
+  // bring the library back BEFORE the outcome is delivered into
+  // it. This window global exists because the app used to call
+  // showScreen('library') by bare name — but showScreen lives
+  // inside this script's own scope and was never reachable from
+  // outside, so after a clean failure the library stayed hidden
+  // behind the player screen, the outcome line was set inside
+  // the hidden screen, and escaping with Back reloaded the page
+  // (wiping the line) before anything rendered the stored
+  // report. The delivery chain now calls this first.
+  window.__showLibrary = function () {
+    showScreen('library');
+    setPlayingBridge(false);
+  };
+
   // ---------- D-pad grid navigation (library) ----------
 
   function focusSelectedTab() {
@@ -1176,6 +1191,16 @@
     setPlayingBridge(false);
     var text = 'Could not start ' + game.title + '. ' + (reason || '');
     $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
+    // v2.0.5: a folder play that failed on EVERY route is a failed
+    // play like any other — its reason belongs in the copyable
+    // outcome line and the stored report too, not only in speech.
+    var line = $('playerOutcomeLine');
+    if (line) { line.textContent = text; line.hidden = false; }
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.recordGameReport) {
+        window.LynxosRetro.recordGameReport(text);
+      }
+    } catch (e) {}
     announce(text);
     announceUrgent(text);
     showScreen('library');
@@ -4072,6 +4097,15 @@
     });
     buildTabs();
     renderList();
+    // v2.0.5: render the stored game report on EVERY page load.
+    // A reload is exactly how the library comes back after some
+    // failures (the Back-key escape reloads the page), and until
+    // now init() never rendered the store — the report text only
+    // appeared if showScreen('library') happened to run later.
+    // The store itself is now also written natively the moment a
+    // game fails, so this render has something to show even when
+    // the live delivery was lost.
+    renderStoredReport();
     initDrive();
     updateSyncStatus();
     updateAccountStatus();
