@@ -137,7 +137,6 @@
       <button type="button" id="lastReportBtn">Last game report</button>
     </div>
     <p class="note" id="romsFolderNote">Pick the folder where your PlayStation 2 games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
-    <p class="note">Controls: hold the remote sideways, top to the left. The D-pad is the left stick and the D-pad: right arrow is up, down arrow is forward, left arrow is down, up arrow is back. Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1, or push the D-pad for the right stick. Hold Back alone for half a second to leave a game. Or pair a Bluetooth gamepad.</p>
     <p class="note">PlayStation 2 games play from files you add yourself: .iso, .chd, .cso, .isz, .elf, or a .cue with its disc file. Games for other systems are not shown in this version; they stay in your Drive library.</p>
   </main>
 
@@ -217,13 +216,13 @@
 
   <!-- Last game report (v2.0.4): the stored crash/failure
        report as plain, copyable text. It stays stored until a
-       newer report replaces it or Justin dismisses it here —
-       never speech-only again. -->
+       newer report replaces it or Justin dismisses it here.
+       v2.0.8: text only — the Read-it-aloud button is gone
+       along with every other spoken announcement. -->
   <section id="reportScreen" hidden aria-label="Last game report">
     <h2>Last game report</h2>
     <p id="gameReportText" style="white-space: pre-wrap;"></p>
     <div class="actions">
-      <button type="button" id="reportSpeakBtn">Read it aloud</button>
       <button type="button" id="reportDismissBtn">Dismiss report</button>
       <button type="button" id="reportBackBtn">Back to library</button>
     </div>
@@ -448,9 +447,10 @@
   // Called by the Android app when the native player reports how a
   // game ended: the onResume outcome (kind "failed", "stopped",
   // "hang", ...) and the delivery probe (kind "closed"). The reason
-  // reaches the library as one gold line, spoken aloud. v1.5.2
-  // removed the old handler, so until now the reason only ever
-  // showed as a short Toast the user could miss.
+  // reaches the library as one gold line of text. (Up to v2.0.7 it
+  // was also pushed into the live regions to be spoken; v2.0.8
+  // removed every spoken announcement — the text line and the
+  // stored report below are the whole delivery now.)
   window.handlePlayerOutcome = function (system, kind, reason) {
     var label = system ? systemLabel(system) : '';
     var sysPart = (label && label !== system) ? ' the ' + label + ' game' : ' the game';
@@ -464,8 +464,6 @@
     else text += ' Try it again.';
     var line = $('playerOutcomeLine');
     if (line) { line.textContent = text; line.hidden = false; }
-    announce(text);
-    announceUrgent(text);
     // v2.0.4: keep the exact displayed text as the stored game
     // report, so it survives as copyable text on the library
     // screen (see renderStoredReport). Only report-worthy kinds
@@ -651,10 +649,9 @@
     var text = storedReportText();
     $('gameReportText').textContent = text || 'No game report yet. When a game closes or cannot start, its report will be kept here as text you can read and copy.';
     showScreen('report');
-    if (text) {
-      announce(text);
-      announceUrgent(text);
-    } else {
+    // v2.0.8: opening the report no longer speaks it — the
+    // screen is text, and the Read-it-aloud button is gone.
+    if (!text) {
       announce('No game report yet.');
     }
     var b = $('reportBackBtn');
@@ -1204,8 +1201,6 @@
         window.LynxosRetro.recordGameReport(text);
       }
     } catch (e) {}
-    announce(text);
-    announceUrgent(text);
     showScreen('library');
   };
 
@@ -1213,7 +1208,9 @@
     showScreen('player');
     setPlayingBridge(true);
     $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-    announce('Loading ' + game.title + '. ' + controlSummary('ps2'));
+    // v2.0.8: no spoken launch announcement and no control
+    // summary — the how-to directions are gone and the player
+    // makes no announcements; the status text above is all.
     directPlayGame = game;
     var support = (game.support || []).map(function (s) {
       return { name: s.name, docUri: s.docUri };
@@ -1230,8 +1227,6 @@
       setPlayingBridge(false);
       var text = 'Could not start ' + game.title + '.';
       $('nowPlaying').textContent = text;
-      announce(text);
-      announceUrgent(text);
       showScreen('library');
     }
   }
@@ -1259,6 +1254,7 @@
         playFolderGameDirect(game);
         return;
       }
+      var badcopyNote = false;
       if (game.system === 'ps2' && game.source === 'local' && game.idbKey &&
           window.LynxosRetro && window.LynxosRetro.playLocalFile) {
         var directLocal = null;
@@ -1269,7 +1265,6 @@
           showScreen('player');
           setPlayingBridge(true);
           $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-          announce('Loading ' + game.title + '. ' + controlSummary('ps2'));
           return;
         }
         // v2.0.4: 'badcopy' — the keeper copy our app made did
@@ -1277,14 +1272,19 @@
         // deleted it. Fall through: the normal flow below
         // re-copies his file from the device store before
         // playing. His file itself is never in question.
+        // v2.0.8: the note is text now, not speech — it rides
+        // the player screen's status line set just below.
         if (directLocal === 'badcopy') {
-          announce('The copy our app kept of ' + game.title + ' was damaged, so a fresh copy is being made.');
+          badcopyNote = true;
         }
       }
       showScreen('player');
       setPlayingBridge(true);
-      $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-      announce('Loading ' + game.title + ' on the native player. ' + controlSummary(game.system));
+      // v2.0.8: no spoken launch announcement, no control
+      // summary (the how-to directions are removed).
+      $('nowPlaying').textContent = badcopyNote ?
+        'The copy our app kept of ' + game.title + ' was damaged, so a fresh copy is being made.' :
+        'Loading ' + game.title + '…';
       // Extract-once cache: a finished export lives in the app's
       // files, so a game that already played starts straight from
       // the saved copy — no download, no extract, no re-send. Any
@@ -1340,12 +1340,14 @@
               }
               game.copyFailedOnce = true;
               if (game.source === 'local' || game.source === 'folder') saveLocalGames();
-              announce('The saved copy our app made of ' + game.title + ' was damaged, so it was removed. Making a fresh copy now.');
+              // v2.0.8: text on the status line, not speech.
+              $('nowPlaying').textContent = 'The saved copy our app made of ' + game.title + ' was damaged, so it was removed. Making a fresh copy now.';
               cached = '';
             }
           }
           if (cached) {
-            announce('Starting ' + game.title + ' from the saved copy.');
+            // v2.0.8: text on the status line, not speech.
+            $('nowPlaying').textContent = 'Starting ' + game.title + ' from the saved copy.';
             var launched = window.LynxosRetro.nativeLaunchCached(game.title, game.system, '');
             if (launched === 'ok') return;
           }
@@ -1355,15 +1357,12 @@
         // The native player Activity is now in front.
       }).catch(function (err) {
         setPlayingBridge(false);
-        // Same failure pattern as the download path: visible text,
-        // spoken through BOTH live regions (the assertive one is
-        // read right away — the polite one alone was missed), then
-        // back to the library instead of sitting on the blank
-        // player screen.
+        // Same failure pattern as the download path: visible text
+        // on the status line, then back to the library instead of
+        // sitting on the blank player screen. (v2.0.8: no spoken
+        // copy of the failure anymore — text only.)
         var text = 'Could not start ' + game.title + '. ' + (err && err.message ? err.message : '');
         $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
-        announce(text);
-        announceUrgent(text);
         try { if (window.LynxosRetro && window.LynxosRetro.nativeCancel) window.LynxosRetro.nativeCancel(); } catch (e) {}
         showScreen('library');
       });
@@ -4129,14 +4128,10 @@
     $('syncBtn').addEventListener('click', doSync);
     $('romsFolderBtn').addEventListener('click', pickRomsFolder);
     $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
-    // Last game report (v2.0.4): show and speak the stored
-    // report on demand; dismiss clears it for good.
+    // Last game report (v2.0.4): show the stored report on
+    // demand; dismiss clears it for good. (v2.0.8: the Read it
+    // aloud button and its handler are removed — text only.)
     $('lastReportBtn').addEventListener('click', openGameReport);
-    $('reportSpeakBtn').addEventListener('click', function () {
-      var text = storedReportText();
-      if (text) { announce(text); announceUrgent(text); }
-      else announce('No game report yet.');
-    });
     $('reportDismissBtn').addEventListener('click', dismissGameReport);
     $('reportBackBtn').addEventListener('click', function () { showScreen('library'); });
     $('backBtn').addEventListener('click', function () { location.reload(); });
