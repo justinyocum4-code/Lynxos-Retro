@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -1078,22 +1079,42 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
-    private fun touchButtonBackground(pressed: Boolean): GradientDrawable {
+    // v2.1.3 pad colours: gold stays the app's trim colour;
+    // the action labels take the colours the real controllers
+    // use, so the pads read as controllers, not yellow slabs.
+    private val PAD_GOLD = Color.parseColor("#FFD700")
+    private val PAD_RED = Color.parseColor("#E5484D")
+    private val PAD_GREEN = Color.parseColor("#3BB273")
+    private val PAD_BLUE = Color.parseColor("#4C7DD9")
+    private val PAD_PINK = Color.parseColor("#E58BB1")
+
+    /** A pad button's background: translucent black with a
+     * gold rim at rest (the game shows through), solid gold
+     * while pressed, so a press is unmistakable. [oval] makes
+     * a round button; otherwise the corners are rounded by
+     * [cornerRadiusDp] — half the button's height reads as a
+     * pill. Restyle only: nothing here changes what a button
+     * sends. */
+    private fun touchButtonBackground(pressed: Boolean, oval: Boolean, cornerRadiusDp: Int): GradientDrawable {
         val d = GradientDrawable()
-        d.cornerRadius = dp(12).toFloat()
+        if (oval) {
+            d.shape = GradientDrawable.OVAL
+        } else {
+            d.cornerRadius = dp(cornerRadiusDp).toFloat()
+        }
         if (pressed) {
-            d.setColor(Color.parseColor("#FFD700"))
+            d.setColor(PAD_GOLD)
             d.setStroke(dp(2), Color.BLACK)
         } else {
             d.setColor(Color.argb(140, 24, 24, 24))
-            d.setStroke(dp(2), Color.parseColor("#FFD700"))
+            d.setStroke(dp(2), PAD_GOLD)
         }
         return d
     }
 
-    private fun setTouchButtonVisual(b: Button, pressed: Boolean) {
-        b.background = touchButtonBackground(pressed)
-        b.setTextColor(if (pressed) Color.BLACK else Color.parseColor("#FFD700"))
+    private fun setTouchButtonVisual(b: Button, pressed: Boolean, oval: Boolean, cornerRadiusDp: Int, labelColor: Int) {
+        b.background = touchButtonBackground(pressed, oval, cornerRadiusDp)
+        b.setTextColor(if (pressed) Color.BLACK else labelColor)
     }
 
     /** A game button for the touch overlay. Direct touch holds the
@@ -1106,25 +1127,36 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         text: String,
         description: String,
         textSizeSp: Float = 20f,
+        labelColor: Int = PAD_GOLD,
+        oval: Boolean = false,
+        cornerRadiusDp: Int = 12,
         onPress: (Boolean) -> Unit
     ): Button {
         val b = Button(this)
         b.text = text
         b.textSize = textSizeSp
+        b.typeface = Typeface.DEFAULT_BOLD
         b.contentDescription = description
         b.isFocusable = true
         b.isClickable = true
-        setTouchButtonVisual(b, false)
+        // The stock Button style brings its own minimum size
+        // and padding; zero both so the button is exactly the
+        // size its layout params ask for (a 62dp round button
+        // must really be 62dp round).
+        b.minWidth = 0
+        b.minHeight = 0
+        b.setPadding(0, 0, 0, 0)
+        setTouchButtonVisual(b, false, oval, cornerRadiusDp, labelColor)
         b.setOnTouchListener { _, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     onPress(true)
-                    setTouchButtonVisual(b, true)
+                    setTouchButtonVisual(b, true, oval, cornerRadiusDp, labelColor)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     onPress(false)
-                    setTouchButtonVisual(b, false)
+                    setTouchButtonVisual(b, false, oval, cornerRadiusDp, labelColor)
                     true
                 }
                 else -> true
@@ -1132,10 +1164,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         b.setOnClickListener {
             onPress(true)
-            setTouchButtonVisual(b, true)
+            setTouchButtonVisual(b, true, oval, cornerRadiusDp, labelColor)
             mainHandler.postDelayed({
                 if (!closed.get()) onPress(false)
-                setTouchButtonVisual(b, false)
+                setTouchButtonVisual(b, false, oval, cornerRadiusDp, labelColor)
             }, TOUCH_TAP_MS)
         }
         return b
@@ -1166,7 +1198,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * RetroPad Y, B is B, C is A; Master System / Game Gear 1
      * is RetroPad B and 2 is RetroPad A; SMS Pause and GG Start
      * are both RetroPad Start), so each button does what its
-     * label says in the core. */
+     * label says in the core.
+     *
+     * v2.1.3 restyles the pads only: smaller clusters tucked
+     * into the bottom corners, round translucent action
+     * buttons with coloured labels, a cross-shaped D-pad,
+     * pill shoulders and centre buttons. The wiring above is
+     * unchanged. */
     private fun addTouchOverlay(root: FrameLayout) {
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return
         addDpad(root)
@@ -1183,12 +1221,15 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         text: String,
         description: String,
         button: Int,
+        sizeDp: Int,
+        labelColor: Int = PAD_GOLD,
+        oval: Boolean = false,
         place: RelativeLayout.LayoutParams.() -> Unit
     ) {
-        val b = touchButton(text, description) { down ->
+        val b = touchButton(text, description, 20f, labelColor, oval) { down ->
             if (down) pressed.add(button) else pressed.remove(button)
         }
-        b.layoutParams = RelativeLayout.LayoutParams(dp(72), dp(72)).apply(place)
+        b.layoutParams = RelativeLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply(place)
         parent.addView(b)
     }
 
@@ -1199,24 +1240,26 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * remote's rotated map produces. */
     private fun addDpad(root: FrameLayout) {
         val dpad = RelativeLayout(this)
-        dpad.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
+        dpad.layoutParams = FrameLayout.LayoutParams(dp(196), dp(196),
             Gravity.BOTTOM or Gravity.START).apply {
-            leftMargin = dp(16)
-            bottomMargin = dp(16)
+            leftMargin = dp(12)
+            bottomMargin = dp(12)
         }
-        clusterButton(dpad, "▲", "D-pad up", JoypadButton.UP) {
+        // 66dp arms in a 196dp box meet in the middle, so the
+        // four buttons read as one cross, not four squares.
+        clusterButton(dpad, "▲", "D-pad up", JoypadButton.UP, 66) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        clusterButton(dpad, "▼", "D-pad down", JoypadButton.DOWN) {
+        clusterButton(dpad, "▼", "D-pad down", JoypadButton.DOWN, 66) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        clusterButton(dpad, "◀", "D-pad left", JoypadButton.LEFT) {
+        clusterButton(dpad, "◀", "D-pad left", JoypadButton.LEFT, 66) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        clusterButton(dpad, "▶", "D-pad right", JoypadButton.RIGHT) {
+        clusterButton(dpad, "▶", "D-pad right", JoypadButton.RIGHT, 66) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
@@ -1227,83 +1270,86 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun addActionCluster(root: FrameLayout) {
         when (gameSystem) {
             "psx" -> addDiamond(root,
-                "△" to "Triangle button", "✕" to "Cross button",
-                "□" to "Square button", "○" to "Circle button")
+                Triple("△", "Triangle button", PAD_GREEN), Triple("✕", "Cross button", PAD_BLUE),
+                Triple("□", "Square button", PAD_PINK), Triple("○", "Circle button", PAD_RED))
             "snes" -> addDiamond(root,
-                "X" to "X button", "A" to "A button",
-                "Y" to "Y button", "B" to "B button")
+                Triple("X", "X button", PAD_BLUE), Triple("A", "A button", PAD_RED),
+                Triple("Y", "Y button", PAD_GREEN), Triple("B", "B button", PAD_GOLD))
             "nes", "gb", "gbc", "gba" -> addDiamond(root,
-                null, "A" to "A button", null, "B" to "B button")
+                null, Triple("A", "A button", PAD_RED), null, Triple("B", "B button", PAD_GOLD))
             "segaMD" -> addButtonRow(root, listOf(
-                Triple("A", "A button", JoypadButton.Y),
-                Triple("B", "B button", JoypadButton.B),
-                Triple("C", "C button", JoypadButton.A)))
+                RowButton("A", "A button", JoypadButton.Y, PAD_GOLD),
+                RowButton("B", "B button", JoypadButton.B, PAD_GOLD),
+                RowButton("C", "C button", JoypadButton.A, PAD_GOLD)))
             "segaMS", "segaGG" -> addButtonRow(root, listOf(
-                Triple("1", "Button 1", JoypadButton.B),
-                Triple("2", "Button 2", JoypadButton.A)))
+                RowButton("1", "Button 1", JoypadButton.B, PAD_GOLD),
+                RowButton("2", "Button 2", JoypadButton.A, PAD_RED)))
             "atari2600" -> addFireButton(root)
             else -> addDiamond(root,
-                "X" to "X button", "A" to "A button",
-                "Y" to "Y button", "B" to "B button")
+                Triple("X", "X button", PAD_BLUE), Triple("A", "A button", PAD_RED),
+                Triple("Y", "Y button", PAD_GREEN), Triple("B", "B button", PAD_GOLD))
         }
     }
 
     /** The action diamond, bottom-right. Each corner is a
-     * (label, spoken name) pair, or null to leave the corner
-     * empty — the two-button pads show only the buttons the
-     * real pad has. A corner's RetroPad id is fixed by its
-     * position: X top, A bottom, Y left, B right. */
+     * (label, spoken name, label colour) triple, or null to
+     * leave the corner empty — the two-button pads show only
+     * the buttons the real pad has. A corner's RetroPad id is
+     * fixed by its position: X top, A bottom, Y left, B right. */
     private fun addDiamond(
         root: FrameLayout,
-        top: Pair<String, String>?,
-        bottom: Pair<String, String>?,
-        left: Pair<String, String>?,
-        right: Pair<String, String>?
+        top: Triple<String, String, Int>?,
+        bottom: Triple<String, String, Int>?,
+        left: Triple<String, String, Int>?,
+        right: Triple<String, String, Int>?
     ) {
         val actions = RelativeLayout(this)
-        actions.layoutParams = FrameLayout.LayoutParams(dp(232), dp(232),
+        actions.layoutParams = FrameLayout.LayoutParams(dp(196), dp(196),
             Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = dp(16)
-            bottomMargin = dp(16)
+            rightMargin = dp(12)
+            bottomMargin = dp(12)
         }
-        if (top != null) clusterButton(actions, top.first, top.second, JoypadButton.X) {
+        if (top != null) clusterButton(actions, top.first, top.second, JoypadButton.X, 62, top.third, true) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_TOP)
         }
-        if (bottom != null) clusterButton(actions, bottom.first, bottom.second, JoypadButton.A) {
+        if (bottom != null) clusterButton(actions, bottom.first, bottom.second, JoypadButton.A, 62, bottom.third, true) {
             addRule(RelativeLayout.CENTER_HORIZONTAL)
             addRule(RelativeLayout.ALIGN_PARENT_BOTTOM)
         }
-        if (left != null) clusterButton(actions, left.first, left.second, JoypadButton.Y) {
+        if (left != null) clusterButton(actions, left.first, left.second, JoypadButton.Y, 62, left.third, true) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_START)
         }
-        if (right != null) clusterButton(actions, right.first, right.second, JoypadButton.B) {
+        if (right != null) clusterButton(actions, right.first, right.second, JoypadButton.B, 62, right.third, true) {
             addRule(RelativeLayout.CENTER_VERTICAL)
             addRule(RelativeLayout.ALIGN_PARENT_END)
         }
         root.addView(actions)
     }
 
+    /** One entry of a button row: label, spoken name, the
+     * RetroPad id it holds, and its label colour. */
+    private data class RowButton(val text: String, val description: String, val button: Int, val color: Int)
+
     /** A horizontal row of action buttons, bottom-right — the
-     * Sega pads put their buttons in a row, not a diamond. Each
-     * entry is (label, spoken name, RetroPad id). */
-    private fun addButtonRow(root: FrameLayout, buttons: List<Triple<String, String, Int>>) {
+     * Sega pads put their buttons in a row, not a diamond. */
+    private fun addButtonRow(root: FrameLayout, buttons: List<RowButton>) {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = dp(16)
-            bottomMargin = dp(40)
+            rightMargin = dp(12)
+            bottomMargin = dp(24)
         }
         buttons.forEachIndexed { i, t ->
-            val b = touchButton(t.first, t.second) { down ->
-                if (down) pressed.add(t.third) else pressed.remove(t.third)
+            val b = touchButton(t.text, t.description, 20f, t.color, true) { down ->
+                if (down) pressed.add(t.button) else pressed.remove(t.button)
             }
-            b.layoutParams = LinearLayout.LayoutParams(dp(76), dp(76)).apply {
-                if (i > 0) leftMargin = dp(14)
+            b.layoutParams = LinearLayout.LayoutParams(dp(62), dp(62)).apply {
+                if (i > 0) leftMargin = dp(10)
             }
             row.addView(b)
         }
@@ -1314,13 +1360,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * bottom-right. In the Stella core the fire button is
      * RetroPad B — the same id the remote's B sends. */
     private fun addFireButton(root: FrameLayout) {
-        val b = touchButton("Fire", "Fire button", 18f) { down ->
+        val b = touchButton("Fire", "Fire button", 20f, PAD_RED, true) { down ->
             if (down) pressed.add(JoypadButton.B) else pressed.remove(JoypadButton.B)
         }
-        b.layoutParams = FrameLayout.LayoutParams(dp(88), dp(88),
+        b.layoutParams = FrameLayout.LayoutParams(dp(62), dp(62),
             Gravity.BOTTOM or Gravity.END).apply {
-            rightMargin = dp(24)
-            bottomMargin = dp(72)
+            rightMargin = dp(16)
+            bottomMargin = dp(48)
         }
         root.addView(b)
     }
@@ -1353,7 +1399,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 buttons = listOf(
                     Triple("Start", "Start button", JoypadButton.START),
                     Triple("Select", "Select button", JoypadButton.SELECT))
-                widthDp = 72; textSp = 16f
+                widthDp = 84; textSp = 16f
             }
         }
         val row = LinearLayout(this)
@@ -1362,13 +1408,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(16)
+            bottomMargin = dp(12)
         }
         buttons.forEachIndexed { i, t ->
-            val b = touchButton(t.first, t.second, textSp) { down ->
+            val b = touchButton(t.first, t.second, textSp, PAD_GOLD, false, 18) { down ->
                 if (down) pressed.add(t.third) else pressed.remove(t.third)
             }
-            b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(48)).apply {
+            b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(36)).apply {
                 if (i > 0) leftMargin = dp(12)
             }
             row.addView(b)
@@ -1383,14 +1429,14 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun addShoulders(root: FrameLayout) {
         when (gameSystem) {
             "snes", "gba" -> {
-                addShoulder(root, "L", "L button", JoypadButton.L, Gravity.START, 16)
-                addShoulder(root, "R", "R button", JoypadButton.R, Gravity.END, 16)
+                addShoulder(root, "L", "L button", JoypadButton.L, Gravity.START, 12)
+                addShoulder(root, "R", "R button", JoypadButton.R, Gravity.END, 12)
             }
             "psx" -> {
-                addShoulder(root, "L1", "L1 button", JoypadButton.L, Gravity.START, 16)
-                addShoulder(root, "L2", "L2 button", JoypadButton.L2, Gravity.START, 76)
-                addShoulder(root, "R1", "R1 button", JoypadButton.R, Gravity.END, 16)
-                addShoulder(root, "R2", "R2 button", JoypadButton.R2, Gravity.END, 76)
+                addShoulder(root, "L1", "L1 button", JoypadButton.L, Gravity.START, 12)
+                addShoulder(root, "L2", "L2 button", JoypadButton.L2, Gravity.START, 66)
+                addShoulder(root, "R1", "R1 button", JoypadButton.R, Gravity.END, 12)
+                addShoulder(root, "R2", "R2 button", JoypadButton.R2, Gravity.END, 66)
             }
         }
     }
@@ -1403,12 +1449,12 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         side: Int,
         topMarginDp: Int
     ) {
-        val b = touchButton(text, description, 16f) { down ->
+        val b = touchButton(text, description, 16f, PAD_GOLD, false, 21) { down ->
             if (down) pressed.add(button) else pressed.remove(button)
         }
-        b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(48),
+        b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(42),
             Gravity.TOP or side).apply {
-            if (side == Gravity.START) leftMargin = dp(16) else rightMargin = dp(16)
+            if (side == Gravity.START) leftMargin = dp(12) else rightMargin = dp(12)
             topMargin = dp(topMarginDp)
         }
         root.addView(b)
