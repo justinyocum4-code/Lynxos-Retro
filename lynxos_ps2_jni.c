@@ -3,14 +3,17 @@
  *
  * A minimal libretro frontend in plain C11: it dlopens the prebuilt
  * Play! libretro core (play_libretro_android.so), drives it on ONE
- * thread, and hands its OpenGL output straight to the Activity's
+ * thread, and presents its OpenGL output to the Activity's
  * SurfaceView through EGL. No pixels ever cross JNI on the video
- * path: the core renders into the window surface's default
- * framebuffer and the bridge only swaps buffers when the core says
- * a frame is ready. This is the N64 bridge's architecture (lynxos_
- * n64_jni.c) carried over for Play!, which — like the N64 GL cores —
- * renders ONLY through RETRO_ENVIRONMENT_SET_HW_RENDER and has no
- * software fallback, so the libretro-kmp player cannot run it.
+ * path. Up to v2.0.5 the core rendered straight into the window
+ * surface's default framebuffer and the bridge only swapped
+ * buffers; v2.0.6 gives the core a frontend-owned framebuffer at
+ * its own frame size (the libretro contract's model) and blits
+ * that to the window, scaled to fit — see the v2.0.6 note below.
+ * This is the N64 bridge's architecture (lynxos_n64_jni.c) carried
+ * over for Play!, which — like the N64 GL cores — renders ONLY
+ * through RETRO_ENVIRONMENT_SET_HW_RENDER and has no software
+ * fallback, so the libretro-kmp player cannot run it.
  *
  * Play! core facts (verified against the core's own source,
  * jpd002/Play- Source/ui_libretro/main_libretro.cpp, 2026-12-13):
@@ -142,6 +145,36 @@
  * cover the run phase ("game starting" / "game running"), and
  * MainActivity speaks ONE combined report — signal, load stage,
  * last step, crash location — instead of the bare signal line.
+ *
+ * v2.0.6 — the picture sat small in the bottom-left corner. The
+ * v2.0.5 end-to-end test proved the engine, memory cards and input
+ * all work (Brunswick Pro Bowling booted to its own save prompt),
+ * but the frame came out UNSCALED at the core's internal size,
+ * anchored at the GL origin of a much bigger window. The cause is
+ * the presentation model, and it is ours, not the core's: the
+ * libretro contract has the core render into a FRONTEND-OWNED
+ * framebuffer sized to the core's frame (get_current_framebuffer),
+ * and the frontend stretches that to the window. Play! presents
+ * its display quad for exactly the frame size it reports through
+ * video_cb — given framebuffer 0 (our whole window) it still drew
+ * a frame-sized picture at (0,0), because a libretro core is never
+ * told the window size. The N64 bridge's identical shortcut worked
+ * only because the Mupen/GlideN64 cores scale their output to the
+ * window viewport themselves; Play! does not, and per the contract
+ * it should not have to. The fix follows the contract: the bridge
+ * owns an FBO (colour texture + the depth/stencil the core asked
+ * for in SET_HW_RENDER), hands its id out from
+ * get_current_framebuffer, and after each retro_run blits the
+ * frame the core reported into the window with glBlitFramebuffer,
+ * fit-centre letterboxed from the CURRENT window size and the
+ * core's reported aspect, recomputed every frame. The FBO id is
+ * stable for the life of a GL context (the core reads it in GS
+ * InitializeImpl and may cache it); only its storage grows, once,
+ * if a frame ever exceeds the allocation. The Activity is
+ * landscape now and its SurfaceView is full-screen — the letterbox
+ * lives in the blit, not in view sizing. If the FBO cannot be
+ * created (or the context is ES2), the bridge falls back to the
+ * old direct-to-window path: small picture, but a picture.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -159,6 +192,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <EGL/egl.h>
+#include <GLES3/gl3.h>
 #include <jni.h>
 #include <limits.h>
 #include <pthread.h>
@@ -475,6 +509,27 @@ static volatile long g_frames_presented;
  * running" (last step "game running"). Reset at every core load. */
 static int g_run_step_recorded;
 
+/* Frontend presentation FBO (v2.0.6 — see the header note). The
+ * core renders into this framebuffer, never the window; after
+ * each retro_run the bridge blits the reported frame into the
+ * window, fit-centre. The FBO id is created once per GL context
+ * and never changes while that context lives (the core reads it
+ * in GS InitializeImpl and may cache it); g_present_w/h are the
+ * allocated storage size, g_frame_w/h the size of the latest
+ * hardware frame the core reported through video_cb. A frame
+ * bigger than the allocation sets g_present_grow; the storage is
+ * re-specified (same ids) before the next retro_run. All zero /
+ * unset means "no FBO" and the bridge presents directly to the
+ * window, as it did up to v2.0.5. */
+static GLuint g_present_fbo;
+static GLuint g_present_tex;
+static GLuint g_present_depth;
+static int g_present_w;
+static int g_present_h;
+static unsigned g_frame_w;
+static unsigned g_frame_h;
+static int g_present_grow;
+
 /* Audio upcall back into Kotlin. The core thread is a Java thread, so
  * GetEnv normally succeeds; the attach path covers a core-spawned
  * thread, and the TLS destructor detaches only threads we attached. */
@@ -527,6 +582,17 @@ static void video_cb(const void *data, unsigned width, unsigned height, size_t p
     }
     g_video_cb_total++;
     if (data == LR_HW_FRAME_BUFFER_VALID) {
+        /* v2.0.6: remember the frame's size — it is the blit's
+         * source rectangle in the presentation FBO, and a frame
+         * bigger than the FBO's storage flags a grow before the
+         * next retro_run (storage is re-specified, ids kept). */
+        if (width > 0 && height > 0) {
+            g_frame_w = width;
+            g_frame_h = height;
+            if (g_present_fbo &&
+                (width > (unsigned)g_present_w || height > (unsigned)g_present_h))
+                g_present_grow = 1;
+        }
         g_frame_ready = 1;
     } else if (data == NULL) {
         /* Duplicated frame: skip the present. */
@@ -1047,10 +1113,19 @@ static retro_proc_address_t lynxos_get_proc_address(const char *sym) {
     return p;
 }
 
-/* The core renders straight into the window surface's default
- * framebuffer; there is no FBO and no blit. */
+/* The framebuffer the core renders into (v2.0.6): the bridge's
+ * own presentation FBO, sized to the core's frame — the libretro
+ * contract's model, the way RetroArch fronts this core. Up to
+ * v2.0.5 this returned 0 (the window's default framebuffer) and
+ * Play! drew its frame-sized picture into the corner of the much
+ * bigger window, because a core is never told the window size and
+ * presents for exactly the frame size it reports. When no FBO
+ * exists (ES2 context, or its creation failed) this still returns
+ * 0 and the bridge presents directly, as before. The core calls
+ * this in GS InitializeImpl and in FlipImpl, both null-checked in
+ * the binary; the id is stable for the life of the GL context. */
 static uintptr_t lynxos_get_current_framebuffer(void) {
-    return 0;
+    return (uintptr_t)g_present_fbo;
 }
 
 /* Pre-warm: resolve the GL entry points the cores will ask for
@@ -1150,6 +1225,175 @@ static bool prewarm_gl(void) {
     return true;
 }
 
+/* ---------- presentation FBO (v2.0.6) ----------
+ *
+ * The bridge owns the framebuffer the core renders into and
+ * stretches it to the window itself — the libretro contract's
+ * presentation model. All functions here run on the core thread
+ * with the GL context current and g_gl_mutex held (the *_locked
+ * convention of the EGL helpers below). A failure at any point
+ * deletes the objects and leaves the ids zeroed: the bridge then
+ * presents directly to the window, as it did up to v2.0.5. The
+ * FBO is never a reason to fail a load. */
+
+/* Create the FBO objects if needed and (re-)specify their storage
+ * at w x h. Re-specifying keeps the same ids — the core may have
+ * cached the framebuffer id at GS init — only the backing store
+ * changes size. */
+static void present_fbo_alloc_locked(int w, int h) {
+    if (w <= 0) w = 640;
+    if (h <= 0) h = 448;
+    if (!g_present_fbo) {
+        glGenFramebuffers(1, &g_present_fbo);
+        glGenTextures(1, &g_present_tex);
+        if (g_hw.depth || g_hw.stencil) glGenRenderbuffers(1, &g_present_depth);
+        if (!g_present_fbo || !g_present_tex) {
+            LOGE("present FBO: could not create GL objects");
+            g_present_fbo = 0;
+            g_present_tex = 0;
+            g_present_depth = 0;
+            return;
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, g_present_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_present_fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, g_present_tex, 0);
+    if (g_present_depth) {
+        GLenum attachment;
+        glBindRenderbuffer(GL_RENDERBUFFER, g_present_depth);
+        if (g_hw.depth && g_hw.stencil) {
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
+            attachment = GL_DEPTH_STENCIL_ATTACHMENT;
+        } else if (g_hw.depth) {
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+            attachment = GL_DEPTH_ATTACHMENT;
+        } else {
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, w, h);
+            attachment = GL_STENCIL_ATTACHMENT;
+        }
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, attachment,
+                                  GL_RENDERBUFFER, g_present_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        LOGE("present FBO incomplete at %dx%d; presenting directly", w, h);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &g_present_fbo);
+        glDeleteTextures(1, &g_present_tex);
+        if (g_present_depth) glDeleteRenderbuffers(1, &g_present_depth);
+        g_present_fbo = 0;
+        g_present_tex = 0;
+        g_present_depth = 0;
+        g_present_w = 0;
+        g_present_h = 0;
+        return;
+    }
+    g_present_w = w;
+    g_present_h = h;
+    LOGI("present FBO ready: %dx%d (depth %d, stencil %d)",
+         w, h, g_hw.depth ? 1 : 0, g_hw.stencil ? 1 : 0);
+}
+
+/* First allocation for a fresh GL context, sized from the core's
+ * declared geometry (max if known, else base, else a 1024x1024
+ * speculation a PS2 frame at 1x cannot exceed; a bigger frame
+ * grows the storage before the next retro_run). The blit path
+ * needs ES3 (glBlitFramebuffer); on an ES2 context the bridge
+ * presents directly, as before. */
+static void present_fbo_create_locked(void) {
+    if (g_present_fbo) return;
+    if (g_gl_actual_version < 3) return;
+    int w = (int)g_av.geometry.max_width;
+    int h = (int)g_av.geometry.max_height;
+    if (w <= 0 || h <= 0) {
+        w = (int)g_av.geometry.base_width;
+        h = (int)g_av.geometry.base_height;
+    }
+    if (w <= 0 || h <= 0) {
+        w = 1024;
+        h = 1024;
+    }
+    present_fbo_alloc_locked(w, h);
+}
+
+/* Delete the FBO objects (context teardown). The context is still
+ * current here; afterwards the ids are zero and a recreated
+ * context allocates a fresh FBO before the core's context_reset
+ * runs, so a framebuffer id the core cached dies with its own
+ * context, never across one. */
+static void present_fbo_destroy_locked(void) {
+    if (!g_present_fbo) return;
+    if (g_context != EGL_NO_CONTEXT) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &g_present_fbo);
+        glDeleteTextures(1, &g_present_tex);
+        if (g_present_depth) glDeleteRenderbuffers(1, &g_present_depth);
+    }
+    g_present_fbo = 0;
+    g_present_tex = 0;
+    g_present_depth = 0;
+    g_present_w = 0;
+    g_present_h = 0;
+}
+
+/* Present the frame the core just reported: blit the presentation
+ * FBO into the window, fit-centre letterboxed. The fit is computed
+ * from the surface's CURRENT size (queried here, every frame) and
+ * the core's reported aspect (the same rule as
+ * nativeGetAspectRatio), so a resize or a geometry change lands
+ * on the very next frame. The core's picture is upright in the
+ * FBO exactly as it was when it rendered to the window directly
+ * (bottom_left_origin), and a blit copies GL-space to GL-space,
+ * so the orientation carries over unchanged. */
+static void present_to_window_locked(void) {
+    EGLint sw = 0, sh = 0;
+    eglQuerySurface(g_display, g_surface, EGL_WIDTH, &sw);
+    eglQuerySurface(g_display, g_surface, EGL_HEIGHT, &sh);
+    if (sw <= 0 || sh <= 0 || g_frame_w == 0 || g_frame_h == 0) return;
+    float aspect;
+    if (g_av.geometry.aspect_ratio > 0) {
+        aspect = g_av.geometry.aspect_ratio;
+    } else if (g_av.geometry.base_width > 0 && g_av.geometry.base_height > 0) {
+        aspect = (float)g_av.geometry.base_width / (float)g_av.geometry.base_height;
+    } else {
+        aspect = 4.0f / 3.0f;
+    }
+    int dst_w, dst_h;
+    if ((float)sw / (float)sh > aspect) {
+        dst_h = (int)sh;
+        dst_w = (int)(sh * aspect);
+    } else {
+        dst_w = (int)sw;
+        dst_h = (int)(sw / aspect);
+    }
+    if (dst_w <= 0) dst_w = 1;
+    if (dst_h <= 0) dst_h = 1;
+    int dst_x = ((int)sw - dst_w) / 2;
+    int dst_y = ((int)sh - dst_h) / 2;
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, g_present_fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    /* The letterbox bars: clear the whole window black first, so
+     * no remnant of an earlier, differently-shaped frame survives
+     * outside the blit's rectangle. */
+    glViewport(0, 0, sw, sh);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBlitFramebuffer(0, 0, (GLint)g_frame_w, (GLint)g_frame_h,
+                      dst_x, dst_y, dst_x + dst_w, dst_y + dst_h,
+                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    /* Leave the core's framebuffer bound, the state its next
+     * frame expects to find. */
+    glBindFramebuffer(GL_FRAMEBUFFER, g_present_fbo);
+}
+
 /* Create the EGL context + window surface for the already-set window.
  * Caller must hold g_gl_mutex and run on the core thread. */
 static bool create_gl_context_locked(void) {
@@ -1243,6 +1487,13 @@ static bool create_gl_context_locked(void) {
     if (!eglSwapInterval(g_display, 1)) log_egl("eglSwapInterval");
     LOGI("GL context ready (GLES %d)", version);
     record_bridge_step("graphics context ready");
+    /* v2.0.6: the presentation FBO belongs to the context — it is
+     * allocated here, while the context is current, so it exists
+     * before the core's context_reset can ask for it (the reset is
+     * deferred past retro_load_game, or fired by nativeRunFrame
+     * right after a recreation). A failure leaves the ids zeroed
+     * and the bridge presents directly; it never fails the load. */
+    present_fbo_create_locked();
     return true;
 }
 
@@ -1252,6 +1503,10 @@ static void destroy_gl_context_locked(void) {
     if (g_context != EGL_NO_CONTEXT && g_hw.context_destroy) {
         g_hw.context_destroy();
     }
+    /* v2.0.6: the presentation FBO dies with the context, after
+     * the core's own teardown, while the context is still
+     * current. */
+    present_fbo_destroy_locked();
     if (g_display != EGL_NO_DISPLAY) {
         eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         log_egl("eglMakeCurrent(none)");
@@ -1656,6 +1911,9 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeLoadCore(JNIEnv *env, job
     g_video_cb_total = 0;
     g_frames_presented = 0;
     g_run_step_recorded = 0;
+    g_frame_w = 0;
+    g_frame_h = 0;
+    g_present_grow = 0;
     g_input_log_count = 0;
     g_missing_sym_count = 0;
     g_fps_frames = 0;
@@ -2032,11 +2290,26 @@ Java_com_lynxosretro_app_NativePs2PlayerActivity_nativeRunFrame(JNIEnv *env, job
         nanosleep(&ts, NULL);
         return JNI_TRUE;
     }
+    /* v2.0.6: a frame bigger than the presentation FBO's storage
+     * (flagged by video_cb) grows the storage now — same object
+     * ids, before the core renders into it again. */
+    if (g_present_fbo && g_present_grow) {
+        pthread_mutex_lock(&g_gl_mutex);
+        if (g_context != EGL_NO_CONTEXT)
+            present_fbo_alloc_locked((int)g_frame_w, (int)g_frame_h);
+        g_present_grow = 0;
+        pthread_mutex_unlock(&g_gl_mutex);
+    }
     g_frame_ready = 0;
     g_retro_run();
     if (g_frame_ready) {
         pthread_mutex_lock(&g_gl_mutex);
         if (g_context != EGL_NO_CONTEXT && g_surface != EGL_NO_SURFACE) {
+            /* v2.0.6: stretch the core's frame to the window
+             * (fit-centre) before the swap; with no FBO the core
+             * rendered to the window itself and there is nothing
+             * to present. */
+            if (g_present_fbo) present_to_window_locked();
             if (eglSwapBuffers(g_display, g_surface)) {
                 g_frames_presented++;
                 /* v2.0.3: the first frame is on screen — the run
