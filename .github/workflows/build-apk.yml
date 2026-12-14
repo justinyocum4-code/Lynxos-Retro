@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.10'
+        default: '2.0.11'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '60'
+        default: '61'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Leaving a game to do something else is no longer reported as the game closing unexpectedly: the app now keeps track of each play session, so it can tell the difference between you walking away from a running game (or the phone putting the app aside while you were elsewhere) and a game that truly vanished without a word. A game that really crashes still reports exactly as before. The performance summary is now saved as you play — refreshed about every ten seconds — so it is always waiting in Last game report when you come back, however the game ended: leaving normally, swiping the app away, or the phone closing it in the background. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
+        default: 'Two tweaks for steadier PlayStation 2 play in long sessions. While a game runs, the player now asks the phone for sustained performance mode — processor clocks held at a level the phone can keep up, instead of the slow-down that creeps in as it warms — and the game engine thread is pinned to the fast processor cores instead of being left wherever the scheduler puts it. Together they target the worst stretches: the last version measured an average of 21.6 frames a second in Brunswick, but a worst ten seconds of only 6.6. The performance summary in Last game report now says whether both tweaks were active, so the new numbers can be compared with the old ones honestly. This does not raise the top speed the engine itself can reach in heavy scenes. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
 
 jobs:
   build:
