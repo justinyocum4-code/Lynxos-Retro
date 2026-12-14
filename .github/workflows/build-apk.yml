@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.0'
+        default: '2.1.1'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '62'
+        default: '63'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The app is back to its pre-PlayStation 2 lineup: NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Genesis, Master System, Game Gear, Atari 2600 and PlayStation on the native player, Nintendo DS on the web player, and the cover-art game cards are kept. PlayStation 2 has been removed.'
+        default: 'The pre-installed games are removed; the library now shows only your own games.'
 
 jobs:
   build:
