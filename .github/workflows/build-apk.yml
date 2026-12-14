@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.10'
+        default: '2.1.11'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '72'
+        default: '73'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'A PlayStation BIOS button, a crash recorder for the main player, and Nintendo 64 screen, sound and button fixes.'
+        default: 'PlayStation runs without the crashing speed booster, and Nintendo 64 runs on the Parallel engine only.'
 
 jobs:
   build:
@@ -59,29 +59,16 @@ jobs:
           ls -la app/src/main/assets/native
 
       - name: Fetch native N64 core (Parallel)
-        # v2.1.9: Parallel is the first-choice N64 core — Mupen
-        # GLES3 is the fallback (see the next step).
+        # v2.1.11: Parallel is the ONLY N64 core. Mupen was removed
+        # entirely — it crashed on Justin's phone at "core graphics
+        # started" again and again, and the rotation that kept
+        # sending games back to it is gone.
         run: |
           mkdir -p app/src/main/assets/native
           curl -sL --retry 3 --retry-delay 5 -o /tmp/parallel_n64.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/parallel_n64_libretro_android.so.zip"
           unzip -t /tmp/parallel_n64.zip
           unzip -o -j /tmp/parallel_n64.zip -d app/src/main/assets/native
           sha256sum app/src/main/assets/native/parallel_n64_libretro_android.so
-          ls -la app/src/main/assets/native
-
-      - name: Fetch native N64 core (Mupen GLES3)
-        # v2.1.9: Mupen is the fallback N64 core — the GLES3
-        # variant, for GLES 3.0 systems like the Onn box (the
-        # GLES2 variant has graphical issues on such systems).
-        # Parallel is the first choice (step above). No pinned
-        # hash: nightly "latest" is fetched with retries + unzip -t,
-        # and the .so hash is logged, never enforced.
-        run: |
-          mkdir -p app/src/main/assets/native
-          curl -sL --retry 3 --retry-delay 5 -o /tmp/mupen64plus_next_gles3.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/mupen64plus_next_gles3_libretro_android.so.zip"
-          unzip -t /tmp/mupen64plus_next_gles3.zip
-          unzip -o -j /tmp/mupen64plus_next_gles3.zip -d app/src/main/assets/native
-          sha256sum app/src/main/assets/native/mupen64plus_next_gles3_libretro_android.so
           ls -la app/src/main/assets/native
 
       - name: Fetch native 2D cores
@@ -465,10 +452,9 @@ jobs:
                  written by nativeEnd after its byte-count checks
                  pass, so its presence means a complete export. */
               /* Which system the export in progress is for ("psx" or
-                 "n64") and, for N64, which core to launch
-                 ("parallel" first since v2.1.9; "mupen" is the
-                 fallback). nativeEnd uses both to pick the player
-                 Activity. */
+                 "n64") and, for N64, the core to launch — always
+                 "parallel" since v2.1.11 (the only N64 core left).
+                 nativeEnd uses both to pick the player Activity. */
               private String nativeSystem = "";
               private String nativeCore = "";
               /* Multi-file export (archive case): the page unpacks
@@ -1158,14 +1144,12 @@ jobs:
                   private void launchNativePlayer(File gameFile) {
                       Intent i;
                       if ("n64".equals(nativeSystem)) {
-                          /* v2.1.9: Parallel is the first-choice
-                             N64 core — ask the player to try it
-                             first; Mupen GLES3 is the fallback (see
-                             also nativeSetCore). Setting it here
-                             also stops overriding the page's
-                             nativeSetCore pick and
-                             nativeLaunchCached's Parallel pick, both
-                             of which already name Parallel. */
+                          /* v2.1.11: Parallel is the only N64
+                             core (Mupen removed entirely). Setting
+                             it here keeps the launch marker's core
+                             field naming Parallel, matching the
+                             page's nativeSetCore value and
+                             nativeLaunchCached's. */
                           nativeCore = "parallel";
                           i = new Intent(MainActivity.this, NativeN64PlayerActivity.class);
                           i.putExtra("core", "parallel");
@@ -1226,23 +1210,16 @@ jobs:
                       }
                       f.delete();
                   }
-                  /* Native N64 player: which core the page picked
-                     ("parallel" or "mupen" since v2.1.9 — Parallel
-                     first, Mupen GLES3 fallback). Called right
-                     after nativeBegin for N64 games; nativeEnd uses
-                     it to pick the player Activity. */
+                  /* Native N64 player: the core the page picked.
+                     v2.1.11: Parallel is the only N64 core — Mupen
+                     was removed entirely — so every value coerces
+                     to "parallel" (the page already sends exactly
+                     that); the parameter stays only so the page's
+                     existing calls keep working. Called right
+                     after nativeBegin for N64 games. */
                   @JavascriptInterface
                   public void nativeSetCore(String core) {
-                      /* Accept "mupen" and "parallel", and coerce
-                         anything else to "parallel" as a safety
-                         net (Parallel is the first choice since
-                         v2.1.9), so the native side never gets an
-                         unknown core name. */
-                      if ("mupen".equals(core) || "parallel".equals(core)) {
-                          nativeCore = core;
-                      } else {
-                          nativeCore = "parallel";
-                      }
+                      nativeCore = "parallel";
                   }
 
                   /* Multi-file export: the page unpacked an archive
