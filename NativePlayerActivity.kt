@@ -74,6 +74,14 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         const val EXTRA_GAME_TITLE = "gameTitle"
         const val EXTRA_GAME_SYSTEM = "system"
         private const val TAG = "NativePlayer"
+        // v2.1.10: the crash recorder for this player lives in the
+        // N64 bridge library (the sigaction handler in
+        // lynxos_n64_jni.c); loading it here only registers the
+        // native methods below — the recorder itself is armed per
+        // launch by armMainCrashRecorder once the core exists.
+        init {
+            System.loadLibrary("lynxos_n64_jni")
+        }
         // v1.6.0: one core per system. The 2D cores are the Nov 27
         // 2026 nightly arm64-v8a builds from the libretro buildbot
         // (all verified 64-bit ELF before shipping); PS1 keeps its
@@ -196,6 +204,52 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
                 .putString("playerLoadStage", stage).apply()
         } catch (e: Exception) {
+        }
+        // v2.1.10: keep the crash record's step line current too,
+        // so a native death names the stage it died in. A no-op
+        // until the recorder is armed; never allowed to fail a
+        // stage change.
+        try {
+            nativeSetMainCrashStep(stage)
+        } catch (e: Throwable) {
+        }
+    }
+
+    // Main-player crash recorder (v2.1.10): the sigaction recorder
+    // in lynxos_n64_jni.c, armed for this player. A native death
+    // in a core (the PS1 silent deaths left no trace at all) now
+    // writes filesDir/main-crash.txt in the same format the N64
+    // recorder writes, and MainActivity shows it on the library
+    // screen. Arming must never fail a launch — every call is
+    // wrapped, and a failed arm just leaves the recorder off.
+    private external fun nativeArmMainCrashRecorder(
+        path: String, coreId: String, coreSo: String, title: String, step: String
+    ): Boolean
+
+    private external fun nativeSetMainCrashStep(step: String)
+
+    private external fun nativeDisarmMainCrashRecorder()
+
+    /** Arm the recorder for this launch. Called on the load thread
+     * after the core object exists (its .so is mapped, so the
+     * recorder's bases capture can name it) and before loadGame.
+     * Also resets this launch's frame milestones, so the values a
+     * later silent-death report reads always belong to this run. */
+    private fun armMainCrashRecorder(coreName: String) {
+        try {
+            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                .putLong("playerFramesRun", 0L)
+                .putBoolean("playerFramePresented", false)
+                .commit()
+        } catch (e: Exception) {
+        }
+        try {
+            nativeArmMainCrashRecorder(
+                File(filesDir, "main-crash.txt").absolutePath,
+                coreName.removeSuffix("_libretro_android.so"),
+                coreName, gameTitle, loadStage)
+        } catch (e: Throwable) {
+            Log.w(TAG, "main crash recorder arm failed", e)
         }
     }
 
@@ -398,6 +452,24 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
             if (gameSystem != "psx") return null
+            if (key == "pcsx_rearmed_bios") {
+                // v2.1.10: the BIOS file picked with the library's
+                // PlayStation BIOS button. MainActivity copied it
+                // into this same system directory under its display
+                // name and stored that name in prefs; the core
+                // resolves the name against the system directory.
+                // No name stored (or an empty one) means no BIOS
+                // installed: return null and the core keeps its
+                // default, the HLE substitute — exactly the
+                // behaviour before the button existed.
+                val biosName = try {
+                    getSharedPreferences("lynxos-retro", MODE_PRIVATE)
+                        .getString("psBiosFileName", null)
+                } catch (e: Exception) {
+                    null
+                }
+                return biosName?.takeIf { it.isNotEmpty() }
+            }
             return when (key) {
                 "pcsx_rearmed_frameskip" -> "auto_threshold"
                 "pcsx_rearmed_frameskip_threshold" -> "60"
@@ -418,8 +490,20 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             // video thread (see videoDrawRunnable). Never block
             // here waiting for a draw.
             val cbStart = System.nanoTime()
-            framesPresented.incrementAndGet()
+            val presentedNow = framesPresented.incrementAndGet()
             diagPresentedWindow.incrementAndGet()
+            // v2.1.10 frame milestone: the first frame ever
+            // presented this launch, persisted so a later
+            // silent-death report can say whether the picture had
+            // started. Written once (when the count reaches 1),
+            // with commit() so it survives the death it describes.
+            if (presentedNow == 1) {
+                try {
+                    getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                        .putBoolean("playerFramePresented", true).commit()
+                } catch (e: Exception) {
+                }
+            }
             var back = videoBackBitmap
             if (back == null || back.width != frame.width || back.height != frame.height) {
                 back = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
@@ -683,6 +767,11 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 if (coreAbandoned) {
                     Log.i(TAG, "load thread: player closed during core open, core closed at once")
                 } else {
+                    // v2.1.10: arm the crash recorder now — the
+                    // core's .so is mapped (the core object exists)
+                    // and loadGame has not run yet, so the death
+                    // window the PS1 games die in is covered.
+                    armMainCrashRecorder(coreName)
                     setLoadStage("loading the game")
                     c.loadGame(gamePath)
                     if (closed.get()) {
@@ -888,6 +977,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         val frameNanos = (1_000_000_000.0 / fps).toLong()
         loopThread = Thread {
             val c = core ?: return@Thread
+            // v2.1.10 frame milestones: how far this launch got,
+            // persisted with commit() at 1 / 10 / 60 / 600 frames
+            // run, so if the process dies natively the silent-
+            // death report can say how many frames ran first.
+            // commit() (not apply()) because the death these
+            // numbers describe can take the process at any moment.
+            var framesRunTotal = 0L
             while (running.get()) {
                 val t0 = System.nanoTime()
                 try {
@@ -910,6 +1006,15 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 // per core (read from avInfo at load), so unlike
                 // N64 there is no rate renegotiation to do here.
                 diagFramesRun++
+                framesRunTotal++
+                if (framesRunTotal == 1L || framesRunTotal == 10L ||
+                    framesRunTotal == 60L || framesRunTotal == 600L) {
+                    try {
+                        getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                            .putLong("playerFramesRun", framesRunTotal).commit()
+                    } catch (e: Exception) {
+                    }
+                }
                 val nowNanos = System.nanoTime()
                 if (nowNanos - diagWindowStartNanos >= 1_000_000_000L) {
                     val elapsedSec = (nowNanos - diagWindowStartNanos) / 1_000_000_000.0
@@ -1532,6 +1637,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // already recorded): clear the launch marker so MainActivity
         // does not announce this return as a silent crash.
         try { MainActivity.clearPlayerLaunchMarker() } catch (e: Exception) { }
+        // v2.1.10: a clean exit disarms the crash recorder, so a
+        // later unrelated native crash is not written up as this
+        // player's. The crash file itself is left alone.
+        try { nativeDisarmMainCrashRecorder() } catch (e: Throwable) { }
         running.set(false)
         mainHandler.removeCallbacks(exitRunnable)
         mainHandler.removeCallbacks(startWatchdog)
