@@ -11,12 +11,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -105,6 +105,24 @@ import java.util.concurrent.atomic.AtomicLong
  * fastest values — 1x, Fit Screen, off — so there was nothing
  * left to gain there; the choppiness that remains is the
  * engine's real speed on the GPU, not the plumbing.
+ *
+ * v2.0.8 (deep dive): the JIT question is settled — the shipped
+ * core's EE/VU executors ARE the CodeGen JIT (there is no
+ * interpreter mode in this core; it refuses to run without
+ * JIT), so the remaining fight is delivery, and for a listener
+ * the sound IS the delivery. The audio bank is much deeper
+ * (32 batches queued, a ~600 ms track buffer), the drain thread
+ * bridges short starvation gaps by replaying a faded copy of
+ * the last batch instead of dropping to silence, the surface
+ * asks the display for a 60 Hz-compatible rate (the core is
+ * hard-coded 60 fps; a 90 Hz panel otherwise judders 3:2), and
+ * a clean exit leaves a performance summary in the Last game
+ * report store so real numbers come back with the next report.
+ * Also removed at Justin's request: every spoken announcement
+ * this player used to make (its own TTS is gone entirely —
+ * speech contended with the game's audio and hitched the main
+ * thread) and the spoken control summary. Failures are still
+ * reported as text to the library screen, exactly as before.
  */
 class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
 
@@ -136,12 +154,27 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         // thread.
         private const val CORE_THREAD_STACK_BYTES = 8L * 1024 * 1024
         private const val VIDEO_CHECK_MS = 5_000L
-        // Audio queue cap (v1.4.11, from the N64 player): the
-        // speaker should never fall behind the core (the core is
-        // the slow side), so 8 batches is far more than enough; if
-        // it ever fills, the oldest batch is dropped instead of
-        // growing latency without bound.
-        private const val AUDIO_QUEUE_MAX_BATCHES = 8
+        // Audio queue cap (v1.4.11, raised v2.0.8): the bank
+        // between the core and the speaker. At 8 batches (~133 ms)
+        // a core whose speed fluctuates around real time — fast
+        // menus, slow scenes — drained the bank in every slow
+        // patch and the track starved in bursts: silence gaps at
+        // the batch cadence, heard as choppiness/static. 32
+        // batches (~533 ms at full speed) banks the fast patches
+        // against the slow ones, the same download-and-bank shape
+        // that fixed Lynxos Music's streaming. If it ever fills,
+        // the oldest batch is dropped instead of growing latency
+        // without bound. Latency is the cheap currency here: the
+        // listener cannot see a progress bar, but he hears every
+        // gap.
+        private const val AUDIO_QUEUE_MAX_BATCHES = 32
+        // Starvation bridge (v2.0.8): when the queue is empty and
+        // the track is about to run dry, the drain thread replays
+        // a faded copy of the last batch instead of letting the
+        // track fall silent. Capped at this many consecutive
+        // replays (~100 ms); beyond that the slowdown is real and
+        // sustained, and a loop would be worse than the gap.
+        private const val AUDIO_HOLD_MAX_BATCHES = 6
         private const val BACK_TAP_MS = 100L
         // A TalkBack double-tap (click) cannot hold a button, so it
         // does a short timed tap instead of a hold.
@@ -206,6 +239,29 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private val audioFramesQueued = AtomicLong(0)
     private var audioUnderrunsTotal = 0L
     private var audioLastUnderrunCount = 0
+    // Starvation bridge state (v2.0.8): owned by the drain
+    // thread. lastAudioBatch is the most recent real batch (the
+    // bridge allocates a fresh array per batch, so keeping the
+    // reference is safe); its faded copy is what gets replayed
+    // when the track is about to starve. audioFramesWritten
+    // counts every frame handed to the track (real + held), so
+    // written-minus-played is the true starvation margin.
+    private var lastAudioBatch: ShortArray? = null
+    private var lastAudioFaded: ShortArray? = null
+    private var audioFramesWritten = 0L
+    private val audioHoldTotal = AtomicLong(0)
+    // Session performance totals (v2.0.8): folded up by the core
+    // thread's per-second tick and read at a clean exit to write
+    // the performance summary into the Last game report store.
+    @Volatile
+    private var sessionStartNanos = 0L
+    @Volatile
+    private var sessionFramesTotal = 0L
+    // Set by reportOutcome on ANY outcome (soft or hard). The
+    // performance summary is written only when nothing was ever
+    // reported — it must never overwrite or dilute a failure.
+    @Volatile
+    private var outcomeReported = false
     private var diagFramesRun = 0L
     private var diagWindowStartNanos = 0L
     private var audioRateCheckUntilNanos = 0L
@@ -237,9 +293,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var backDownTime = 0L
     private var backChordUsed = false
     private var gameTitle = "game"
-
-    private var tts: TextToSpeech? = null
-    private var pendingSpeak: String? = null
 
     // Which load stage the core thread is in right now. The start
     // watchdog names it, so the next test pinpoints the hang stage
@@ -295,11 +348,12 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /* F3 (v1.4.7): finishPlayer() stops and shuts down TTS, which
-     * cancels any utterance speak() just queued. Delay the finish so
-     * the spoken "Could not start ..." / "The game stopped" message
-     * actually plays. Posted on mainHandler and cancelled in
-     * finishPlayer(), so it cannot leak the Activity past its end. */
+    /* F3 (v1.4.7, re-purposed v2.0.8): the finish after a failure
+     * is delayed briefly so the failure Toast registers on screen
+     * before the library replaces the player (the Toast is the
+     * text channel; the player's speech is gone as of v2.0.8).
+     * Posted on mainHandler and cancelled in finishPlayer(), so
+     * it cannot leak the Activity past its end. */
     private val finishPlayerRunnable = Runnable { finishPlayer() }
 
     private fun finishPlayerDelayed() {
@@ -316,16 +370,14 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     // blocking JNI call (nativeInit / nativeLoadCore / nativeLoadGame
     // — a hang is not an exception, so the try/catch never fires).
     // The UI thread is not blocked by that hang, so this still fires.
-    // The finish is delayed 5 s after the spoken warning and guarded
-    // on running still being false: finishPlayer stops and shuts
-    // down TTS, so finishing immediately would cut the warning off
-    // before it is heard, and a game that starts in those 5 s must
-    // not be killed. The warning names the load stage the thread is
-    // stuck in, and the delayed finish reports it back to the page
-    // (the player's own speech may be silent on the TV).
+    // The finish is delayed 5 s after the warning Toast and guarded
+    // on running still being false: a game that starts in those 5 s
+    // must not be killed. The warning names the load stage the thread
+    // is stuck in, and the delayed finish reports it back to the page
+    // as text on the library screen.
     private val startWatchdog = Runnable {
         if (!running.get()) {
-            speakAndToast("The PlayStation 2 game is taking too long to start. Still waiting: $loadStage.")
+            showToast("The PlayStation 2 game is taking too long to start. Still waiting: $loadStage.")
             mainHandler.postDelayed({
                 if (!running.get()) {
                     reportOutcome("hang", "Still waiting: $loadStage.", hard = true)
@@ -350,7 +402,7 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     "No video frames from the game."
                 else
                     "The game screen is not ready."
-                speakAndToast("The PlayStation 2 game is running but no picture has been drawn yet. $reason")
+                showToast("The PlayStation 2 game is running but no picture has been drawn yet. $reason")
                 reportOutcome("novideo", reason, hard = false)
                 Log.w(TAG, "video check: callbacks=$callbacks presented=$presented")
             } else {
@@ -359,23 +411,25 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Speak AND show a Toast: the TV's own text-to-speech may be
-     * silent, so speech alone can vanish unheard. TalkBack reads
-     * Toasts aloud, so the Toast is the channel that still works. */
-    private fun speakAndToast(text: String) {
-        speak(text)
+    /** Show a Toast: the player's text channel (v2.0.8 — the
+     * player makes no speech of its own anymore; TalkBack reads
+     * Toasts, so the words still reach a listener, without the
+     * app's TTS contending with the game's audio). */
+    private fun showToast(text: String) {
         runOnUiThread {
             try { Toast.makeText(this, text, Toast.LENGTH_LONG).show() } catch (e: Exception) { }
         }
     }
 
-    /** Report this player's outcome back to MainActivity so the page
-     * can announce it through TalkBack when the player closes (the
-     * player's own speech may be silent on the TV). Soft outcomes
-     * (the video warning) only stick when nothing is set yet; hard
-     * ones (failures, stops, hangs) overwrite. MainActivity owns
-     * the rule; this just forwards. */
+    /** Report this player's outcome back to MainActivity so it
+     * lands as text on the library screen when the player closes.
+     * Soft outcomes (the video warning) only stick when nothing
+     * is set yet; hard ones (failures, stops, hangs) overwrite.
+     * MainActivity owns the rule; this just forwards. Any call
+     * also marks the session as reported, so the clean-exit
+     * performance summary is never written over a real outcome. */
     private fun reportOutcome(kind: String, reason: String, hard: Boolean) {
+        outcomeReported = true
         try { MainActivity.reportPlayerOutcome("ps2", kind, reason, hard) } catch (e: Exception) {
             Log.w(TAG, "report outcome failed", e)
         }
@@ -419,34 +473,92 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     /** The audio drain thread (v1.4.11): takes batches off the queue
      * and writes them to the speaker. This is the only place a
      * blocking AudioTrack write happens, on a thread raised to audio
-     * priority — never on the core thread. */
+     * priority — never on the core thread.
+     *
+     * v2.0.8 adds the starvation bridge. The old loop waited
+     * indefinitely on an empty queue, so whenever the core ran
+     * behind real time the track buffer drained and then every
+     * late batch played as an island: batch, silence gap, batch —
+     * the stutter Justin hears as choppiness even when the core
+     * is only a few percent slow. Now the loop waits in short
+     * slices and, when the queue is empty AND the track's unwritten
+     * margin (frames written minus frames the speaker has actually
+     * played) is under one batch, it writes a faded copy of the
+     * last real batch — the sound dips and stretches for a few
+     * milliseconds instead of dropping out. Capped at
+     * AUDIO_HOLD_MAX_BATCHES in a row; a longer starvation is a
+     * real slowdown, where a loop would sound worse than the gap. */
     private fun startAudioDrain() {
         // Capture the track: a later rate reopen builds a new one,
         // and this thread must keep writing only to the track it
         // started with (a write on a released track just errors).
         val track = audioTrack
         audioRunning.set(true)
+        lastAudioBatch = null
+        lastAudioFaded = null
+        audioFramesWritten = 0L
         val t = Thread({
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
+            var consecutiveHolds = 0
             while (audioRunning.get()) {
                 val batch: ShortArray? = synchronized(audioLock) {
-                    while (audioQueue.isEmpty() && audioRunning.get()) {
+                    if (audioQueue.isEmpty() && audioRunning.get()) {
                         try {
-                            audioLock.wait(100)
+                            audioLock.wait(10)
                         } catch (e: InterruptedException) {
                         }
                     }
                     if (audioQueue.isNotEmpty()) audioQueue.removeFirst() else null
                 }
                 if (batch != null) {
+                    consecutiveHolds = 0
                     try {
                         track?.write(batch, 0, batch.size, AudioTrack.WRITE_BLOCKING)
                     } catch (e: Exception) {
                         Log.w(TAG, "audio write failed", e)
                     }
+                    audioFramesWritten += (batch.size / 2).toLong()
                     // The batch has left the queue either way
                     // (written, or lost with the failed write).
                     audioFramesQueued.addAndGet(-(batch.size / 2).toLong())
+                    // Keep this batch (and its faded copy) as the
+                    // bridge material for the next starvation.
+                    lastAudioBatch = batch
+                    lastAudioFaded = null
+                } else if (audioRunning.get() && track != null &&
+                    consecutiveHolds < AUDIO_HOLD_MAX_BATCHES) {
+                    // Queue empty: is the track about to run dry?
+                    val last = lastAudioBatch
+                    if (last != null) {
+                        val margin = try {
+                            audioFramesWritten - (track.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
+                        } catch (e: Exception) {
+                            Long.MAX_VALUE
+                        }
+                        if (margin >= 0 && margin < (last.size / 2).toLong()) {
+                            var faded = lastAudioFaded
+                            if (faded == null) {
+                                faded = ShortArray(last.size)
+                                val n = last.size
+                                for (i in 0 until n) {
+                                    // Ramp 1.0 -> 0.25 across the
+                                    // batch: the repeat is heard as
+                                    // a dip, not a click or a buzz.
+                                    val gain = 1.0 - 0.75 * (i.toDouble() / n)
+                                    faded[i] = (last[i] * gain).toInt().toShort()
+                                }
+                                lastAudioFaded = faded
+                            }
+                            try {
+                                track.write(faded, 0, faded.size, AudioTrack.WRITE_BLOCKING)
+                                audioFramesWritten += (faded.size / 2).toLong()
+                                audioHoldTotal.incrementAndGet()
+                                consecutiveHolds++
+                            } catch (e: Exception) {
+                                Log.w(TAG, "audio hold write failed", e)
+                            }
+                        }
+                    }
                 }
             }
         }, "lynxos-ps2-audio")
@@ -484,6 +596,23 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     // ----- Surface lifecycle -----
 
     override fun surfaceCreated(holder: SurfaceHolder) {
+        // Display-rate hint (v2.0.8): the core's timing is
+        // hard-coded to 60 fps, but the phone's panel runs at
+        // 90 Hz, so presenting a 60 fps stream on it repeats
+        // frames in a 3:2 pattern — judder that survives even a
+        // full-speed core. Ask the display for a 60 Hz-compatible
+        // rate while a game runs (FIXED_SOURCE: this surface is
+        // the frame source, so an exact-rate request is the
+        // honest one). API 30+; the TV is 60 Hz native, where the
+        // request is a no-op. Best-effort: any failure just leaves
+        // the panel at its default rate.
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                holder.surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            } catch (e: Exception) {
+                Log.w(TAG, "frame rate hint failed", e)
+            }
+        }
         nativeSetSurface(holder.surface)
         surfaceReady.countDown()
     }
@@ -499,6 +628,14 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
+        // Release the 60 Hz request with the surface (v2.0.8), so
+        // the library is not left at the game's rate.
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                holder.surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+            } catch (e: Exception) {
+            }
+        }
         nativeSetSurface(null)
     }
 
@@ -525,7 +662,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         if (coreAsset == null) {
             Toast.makeText(this, "This device can't run PlayStation 2 games.", Toast.LENGTH_LONG).show()
-            speak("This device can't run PlayStation 2 games.")
             finish()
             return
         }
@@ -560,16 +696,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
             FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
         addTouchOverlay(root)
-
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-                pendingSpeak?.let { text ->
-                    pendingSpeak = null
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                }
-            }
-        }
 
         // The core thread does everything: load, run the frame loop,
         // and close the bridge when it ends. The EGL context lives on
@@ -609,7 +735,11 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 val fps = nativeGetFps().let { if (it > 0) it else 60.0 }
                 val sampleRate = nativeGetSampleRate().let { if (it > 0) it.toInt() else 44100 }
                 runOnUiThread { startAudio(sampleRate) }
-                speak("Now playing $gameTitle, PlayStation 2. " + controlSummary())
+                // No "now playing" announcement and no spoken
+                // control summary (v2.0.8, Justin's call): the
+                // player's speech is gone — it contended with the
+                // game's own audio and hitched the main thread.
+                sessionStartNanos = System.nanoTime()
                 running.set(true)
                 setLoadStage("running")
                 mainHandler.removeCallbacks(startWatchdog)
@@ -657,7 +787,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                         runOnUiThread {
                             if (reason.isNotEmpty()) {
                                 Toast.makeText(this, "The game stopped. $reason", Toast.LENGTH_LONG).show()
-                                speak("The game stopped. $reason")
                             }
                             finishPlayerDelayed()
                         }
@@ -743,6 +872,9 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                         val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms, pace ${String.format(Locale.US, "%+.2f", drcFactor * 100)}%"
                         Log.i(TAG, "audio diag: $diag")
                         reportAudioDiag(diag)
+                        // Session totals for the clean-exit
+                        // performance summary (v2.0.8).
+                        sessionFramesTotal += diagFramesRun
                         diagFramesRun = 0
                         runFrameNanosTotal = 0
                         restNanosTotal = 0
@@ -808,6 +940,11 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     // returned, excluding the time actually slept.
                     restNanosTotal += System.nanoTime() - runEndNanos - sleptNanos
                 }
+                // Clean exit (the user left, or the loop was
+                // stopped): fold the partial last second into the
+                // session totals the performance summary reads.
+                sessionFramesTotal += diagFramesRun
+                diagFramesRun = 0
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
                 var reason = lastErrorOr(e.message ?: "Could not start $gameTitle.")
@@ -825,13 +962,12 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                     (loadStage == "preparing the game file" || loadStage == "loading the game")) {
                     reason += " The copy our app saved has been removed, so the next try will make a fresh copy of your game."
                 }
-                // The reason also goes back to the page: the
-                // player's own speech may be silent on the TV, and
-                // the Toast carries the full text for the same reason.
+                // The reason also goes back to the page as text
+                // on the library screen, and the Toast carries the
+                // full text here for the same reason.
                 reportOutcome("failed", reason, hard = true)
                 runOnUiThread {
                     Toast.makeText(this, "Could not start $gameTitle. $reason", Toast.LENGTH_LONG).show()
-                    speak("Could not start $gameTitle. $reason")
                     finishPlayerDelayed()
                 }
             } finally {
@@ -853,30 +989,6 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             fallback
         }
-    }
-
-    private fun controlSummary(): String {
-        val base = "Hold the remote sideways, top to the left. " +
-            "The D-pad is the left stick and the D-pad. Channel up is Cross, channel down is Circle. " +
-            "Tap OK for Start. Tap Back for Triangle. Hold Back and press OK for Square, " +
-            "channel up for L1, channel down for R1, or push the D-pad for the right stick. " +
-            "Hold Back alone for half a second to leave."
-        return if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-            base + " On this tablet there are also touch buttons on the screen: D-pad bottom left, the four shape buttons bottom right, shoulders across the top."
-        } else base
-    }
-
-    private fun speak(text: String) {
-        val t = tts
-        if (t != null) {
-            try {
-                t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "speak failed", e)
-            }
-        }
-        pendingSpeak = text
     }
 
     /** The load: copy the core .so, load it, set its options,
@@ -1085,8 +1197,12 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // runs behind real time: the pitch still drops on a
                 // sustained slowdown (only a faster core fixes that),
                 // but brief stutters stop starving the track. The
-                // 200 ms floor covers low sample rates.
-                .setBufferSizeInBytes(Math.max(minBuf * 8, sampleRate * 4 / 5))
+                // floor was 200 ms up to v2.0.7; v2.0.8 raises it to
+                // ~600 ms (sampleRate * 12 / 5 bytes = 0.6 s of
+                // stereo 16-bit sound) — together with the deeper
+                // queue this is the bank the drain draws on between
+                // the core's fast and slow patches.
+                .setBufferSizeInBytes(Math.max(minBuf * 8, sampleRate * 12 / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             currentAudioRate = sampleRate
@@ -1544,16 +1660,45 @@ class NativePs2PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
         }
         audioTrack = null
-        try {
-            tts?.stop()
-        } catch (e: Exception) {
-        }
-        try {
-            tts?.shutdown()
-        } catch (e: Exception) {
-        }
-        tts = null
+        writePerformanceSummaryIfCleanExit()
         finish()
+    }
+
+    /* Performance summary (v2.0.8): on a CLEAN exit — the game
+     * ran, the user left on purpose, and nothing was ever
+     * reported — leave the session's real numbers in the Last
+     * game report store, clearly labeled as a performance
+     * summary and not an error, so they can be copied back to us
+     * like any other report. The guards are the point: any
+     * reported outcome (even the soft no-picture warning) skips
+     * this entirely, so a failure report is never overwritten or
+     * diluted, and a session shorter than ten seconds is not
+     * worth recording. The store key is the same one
+     * onBridgeStep clears when a game reaches "game running" —
+     * that clear happens at the START of a run, this write at
+     * its end, so the order is safe. */
+    private fun writePerformanceSummaryIfCleanExit() {
+        try {
+            if (outcomeReported) return
+            val start = sessionStartNanos
+            if (start == 0L) return
+            val elapsedSec = (System.nanoTime() - start) / 1_000_000_000.0
+            if (elapsedSec < 10.0) return
+            val avgFps = sessionFramesTotal / elapsedSec
+            val minutes = (elapsedSec / 60).toInt()
+            val seconds = (elapsedSec % 60).toInt()
+            val text = "Performance summary for $gameTitle (this is not an error — just numbers): " +
+                "played $minutes minutes $seconds seconds, averaged " +
+                String.format(Locale.US, "%.1f", avgFps) +
+                " of 60 frames a second, $audioUnderrunsTotal sound underruns, " +
+                "${audioBatchesDropped.get()} dropped sound batches, " +
+                "${audioHoldTotal.get()} held sound batches."
+            getSharedPreferences("lynxos-retro", MODE_PRIVATE).edit()
+                .putString("lastGameReport", text).apply()
+            Log.i(TAG, "perf summary: $text")
+        } catch (e: Exception) {
+            Log.w(TAG, "perf summary failed", e)
+        }
     }
 
     override fun onDestroy() {
