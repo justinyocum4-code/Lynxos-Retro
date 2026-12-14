@@ -74,7 +74,10 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // v1.5.0: bumped so a stale v1.4.12-era core file already in
         // native-cores is re-copied from assets on the next launch
         // of that core.
-        private const val CORE_VERSION = "2"
+        // v2.1.12: bumped again so the restored November Parallel
+        // core (pinned in the repo, see the workflow) replaces any
+        // December nightly core a device copied under "2".
+        private const val CORE_VERSION = "3"
         private const val BACK_HOLD_EXIT_MS = 500L
         private const val START_WATCHDOG_MS = 30_000L
         private const val VIDEO_CHECK_MS = 5_000L
