@@ -1484,6 +1484,16 @@ static bool create_gl_context_locked(void) {
         set_error("The graphics context could not be started.");
         return false;
     }
+    /* Swap interval 1, deliberately (v2.0.7 audit): presents lock
+     * to the display's refresh, so a finished frame never tears
+     * and is never queued more than one vsync out. Frame pacing
+     * above the swap lives in the Activity (absolute-deadline
+     * sleep plus dynamic rate control against the audio clock);
+     * interval 0 would only let the core burn power rendering
+     * frames the panel cannot show any sooner. On a 90 Hz panel
+     * the swap wait is at most ~11 ms of the 16.7 ms frame
+     * budget, and when the core is the slow side the swap never
+     * waits at all. */
     if (!eglSwapInterval(g_display, 1)) log_egl("eglSwapInterval");
     LOGI("GL context ready (GLES %d)", version);
     record_bridge_step("graphics context ready");
