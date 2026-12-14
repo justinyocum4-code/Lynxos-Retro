@@ -222,6 +222,7 @@ jobs:
 
           cat > gradle.properties <<'EOF'
           android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8
           EOF
 
           cat > settings.gradle <<'EOF'
