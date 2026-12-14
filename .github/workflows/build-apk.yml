@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.11'
+        default: '2.1.0'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '61'
+        default: '62'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Two tweaks for steadier PlayStation 2 play in long sessions. While a game runs, the player now asks the phone for sustained performance mode — processor clocks held at a level the phone can keep up, instead of the slow-down that creeps in as it warms — and the game engine thread is pinned to the fast processor cores instead of being left wherever the scheduler puts it. Together they target the worst stretches: the last version measured an average of 21.6 frames a second in Brunswick, but a worst ten seconds of only 6.6. The performance summary in Last game report now says whether both tweaks were active, so the new numbers can be compared with the old ones honestly. This does not raise the top speed the engine itself can reach in heavy scenes. The full-screen picture, sound banking, silence, cover art and the card grid are unchanged.'
+        default: 'The app is back to its pre-PlayStation 2 lineup: NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Genesis, Master System, Game Gear, Atari 2600 and PlayStation on the native player, Nintendo DS on the web player, and the cover-art game cards are kept. PlayStation 2 has been removed.'
 
 jobs:
   build:
@@ -106,31 +106,6 @@ jobs:
           done
           ls -la app/src/main/assets/native
 
-      - name: Fetch native PS2 core (64-bit)
-        run: |
-          mkdir -p app/src/main/assets/native/ps2/arm64-v8a
-          curl -sL --retry 3 --retry-delay 5 -o /tmp/play_arm64.zip "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/play_libretro_android.so.zip"
-          unzip -t /tmp/play_arm64.zip
-          unzip -o -j /tmp/play_arm64.zip -d app/src/main/assets/native/ps2/arm64-v8a
-          sha256sum app/src/main/assets/native/ps2/arm64-v8a/play_libretro_android.so
-          ls -la app/src/main/assets/native/ps2/arm64-v8a
-
-      - name: Fetch native PS2 core (32-bit)
-        # The TV runs Android in 32-bit mode (armeabi-v7a), so the
-        # PS2 player needs the 32-bit Play! core too. Known and
-        # accepted: the buildbot's armeabi-v7a Play! core is a stale
-        # 2020 build (it has not been rebuilt since) — it is still
-        # the only 32-bit Play! core that exists. Same fetch pattern
-        # as every other core: retry, integrity check, log-only hash
-        # (nightly hashes are never pinned).
-        run: |
-          mkdir -p app/src/main/assets/native/ps2/armeabi-v7a
-          curl -sL --retry 3 --retry-delay 5 -o /tmp/play_arm32.zip "https://buildbot.libretro.com/nightly/android/latest/armeabi-v7a/play_libretro_android.so.zip"
-          unzip -t /tmp/play_arm32.zip
-          unzip -o -j /tmp/play_arm32.zip -d app/src/main/assets/native/ps2/armeabi-v7a
-          sha256sum app/src/main/assets/native/ps2/armeabi-v7a/play_libretro_android.so
-          ls -la app/src/main/assets/native/ps2/armeabi-v7a
-
       - name: Scaffold Android project
         env:
           APP_VERSION_NAME: ${{ inputs.version_name }}
@@ -177,24 +152,14 @@ jobs:
             exit 1
           fi
           cp NativeN64PlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativeN64PlayerActivity.kt
-          if [ ! -f "NativePs2PlayerActivity.kt" ]; then
-            echo "ERROR: NativePs2PlayerActivity.kt is missing (native PS2 player source)."
-            exit 1
-          fi
-          cp NativePs2PlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativePs2PlayerActivity.kt
           if [ ! -f "lynxos_n64_jni.c" ]; then
             echo "ERROR: lynxos_n64_jni.c is missing (native N64 bridge source)."
             exit 1
           fi
           mkdir -p app/src/main/cpp
           cp lynxos_n64_jni.c app/src/main/cpp/lynxos_n64_jni.c
-          if [ ! -f "lynxos_ps2_jni.c" ]; then
-            echo "ERROR: lynxos_ps2_jni.c is missing (native PS2 bridge source)."
-            exit 1
-          fi
-          cp lynxos_ps2_jni.c app/src/main/cpp/lynxos_ps2_jni.c
           if [ ! -f "CMakeLists.txt" ]; then
-            echo "ERROR: CMakeLists.txt is missing (native bridge build)."
+            echo "ERROR: CMakeLists.txt is missing (native N64 build)."
             exit 1
           fi
           cp CMakeLists.txt app/src/main/cpp/CMakeLists.txt
@@ -222,7 +187,7 @@ jobs:
 
           cat > gradle.properties <<'EOF'
           android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx6g -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx6g
           EOF
 
           cat > settings.gradle <<'EOF'
@@ -291,10 +256,6 @@ jobs:
               packagingOptions {
                   jniLibs {
                       doNotStrip += "*/arm64-v8a/liblynxos_n64_jni.so"
-                      /* v2.0.0: the PS2 bridge ships for BOTH ABIs
-                         (the TV is 32-bit), so its pattern is not
-                         ABI-qualified. */
-                      doNotStrip += "*/liblynxos_ps2_jni.so"
                   }
               }
           }
@@ -349,18 +310,6 @@ jobs:
                       android:name="com.lynxosretro.app.NativeN64PlayerActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
-                  <!-- Native PlayStation 2 player (v2.0.0): real ARM
-                       code with the custom EGL bridge, launched from
-                       the library for PS2 games only. Works on the
-                       32-bit TV as well as 64-bit devices. Landscape
-                       is forced (v2.0.6): PS2 games are landscape
-                       pictures, and in portrait the touch controls
-                       overlapped each other. -->
-                  <activity
-                      android:name="com.lynxosretro.app.NativePs2PlayerActivity"
-                      android:exported="false"
-                      android:screenOrientation="landscape"
-                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
                   <!-- Remote key service: sees the remote's app
                        buttons (YouTube, Netflix, ...) before the
                        system launches their apps. Only active while
@@ -410,22 +359,13 @@ jobs:
 
           import android.app.Activity;
           import android.app.UiModeManager;
-
           import android.content.Intent;
           import android.content.res.Configuration;
-          import android.database.Cursor;
           import android.net.Uri;
           import android.os.Bundle;
-          import android.os.Environment;
           import android.os.Handler;
           import android.os.Looper;
-          import android.os.ParcelFileDescriptor;
           import android.os.SystemClock;
-          import android.os.storage.StorageManager;
-          import android.os.storage.StorageVolume;
-          import android.provider.DocumentsContract;
-          import android.provider.OpenableColumns;
-          import android.system.Os;
           import android.util.Base64;
           import android.widget.Toast;
           import android.view.KeyEvent;
@@ -443,45 +383,17 @@ jobs:
           import java.io.FileOutputStream;
           import java.io.FileReader;
           import java.io.InputStream;
-          import java.io.RandomAccessFile;
           import java.net.HttpURLConnection;
           import java.net.URL;
           import java.text.SimpleDateFormat;
-          import java.util.ArrayList;
           import java.util.Date;
-          import java.util.HashSet;
-          import java.util.List;
           import java.util.Locale;
-          import java.util.Set;
-          import java.util.regex.Matcher;
-          import java.util.regex.Pattern;
-          import org.json.JSONArray;
           import org.json.JSONObject;
 
           public class MainActivity extends Activity {
               private WebView webView;
               private ValueCallback<Uri[]> fileChooserCallback;
               private static final int FILE_CHOOSER_REQUEST = 1001;
-              /* ROMs folder (v2.0.1): the one folder Justin picks
-                 whose PS2 games are scanned into the library and
-                 played in place, Lemuroid-style. The tree URI is
-                 kept in prefs (PLAYER_PREFS) with a persistable
-                 read grant, so it survives restarts. */
-              private static final int ROMS_FOLDER_REQUEST = 1002;
-              private static final String ROMS_FOLDER_URI_KEY = "romsFolderUri";
-              /* Play-in-place, fd route (v2.0.1): when a folder
-                 game's document has no resolvable filesystem path,
-                 the player opens it through this descriptor (held
-                 open for the whole play session and reached through
-                 a symlink whose name carries the real extension).
-                 Closed when the session ends or the next direct
-                 launch replaces it. */
-              private ParcelFileDescriptor directGameFd = null;
-              /* v2.0.9: why the folder-game copy route failed, in
-                 plain words for the final report (set by
-                 makeFolderGameCopy, read by doPlayFolderGame when
-                 every route has failed). */
-              private String folderCopyFailure = null;
               private boolean backArmed = false;
               private String pendingAuthUrl = null;
               private boolean pageReady = false;
@@ -550,11 +462,13 @@ jobs:
               private boolean closedOutcomeDelivered = false;
               private int closedProbeToken = 0;
               private boolean closedProbeOutstanding = false;
-              /* Crash recorder (v1.4.9): whether the crash summary
-                 was already shown as text, so the silent-death
-                 path does not show a second, vaguer message over
-                 it. (Named for its old spoken form; since v2.0.8
-                 the summary is text only.) */
+              /* Crash recorder (v1.4.9): crashReportSpoken means
+                 "the crash summary was already shown", so the
+                 closed-outcome delivery does not show a second,
+                 vaguer message over it. (The TextToSpeech voices
+                 that used to be fields here were removed in
+                 v2.1.0 — the shell is text-only; see
+                 announceSpoken.) */
               private boolean crashReportSpoken = false;
               private final Runnable closedOutcomeWatchdog = new Runnable() {
                   @Override public void run() {
@@ -580,40 +494,6 @@ jobs:
               private static String pendingOutcomeSystem = null;
               private static String pendingOutcomeKind = null;
               private static String pendingOutcomeReason = null;
-              /* v2.0.5: plain-words label of the channel that carried
-                 the game into the player ("directly from your ROMs
-                 folder", "from the copy our app saved", ...), set by
-                 the play paths just before they launch and consumed
-                 by reportPlayerOutcome into a failure report — which
-                 of OUR opening routes carried the game is part of
-                 the diagnosis, and the label can never go stale
-                 because every outcome consumes it. */
-              private static String pendingPlayRoute = null;
-              /* v2.0.9: snapshot of pendingPlayRoute taken at
-                 launch time (see launchNativePlayer), read by the
-                 PS2 player when it writes its clean-exit
-                 performance summary. Separate from pendingPlayRoute
-                 so the summary can name the route even though the
-                 pending label was already consumed (or never set,
-                 for the page-driven flows). */
-              private static String lastLaunchRoute = null;
-              public static String getLastLaunchRoute() { return lastLaunchRoute; }
-              /* Compose the report text exactly as the page composes
-                 it in handlePlayerOutcome (v2.0.5) — used to write
-                 the durable store NATIVELY, the moment an outcome
-                 arrives, so the copyable text no longer depends on
-                 the page receiving a delivery (see the note in
-                 reportPlayerOutcome). */
-              private static String composeOutcomeReport(String system, String kind, String reason) {
-                  String display = systemDisplayName(system);
-                  String head;
-                  if ("failed".equals(kind)) head = "Could not start the " + display + " game.";
-                  else if ("closed".equals(kind)) head = "The game closed unexpectedly.";
-                  else if ("hang".equals(kind)) head = "The game stopped responding.";
-                  else head = "The game stopped.";
-                  if (reason != null && !reason.isEmpty()) return head + " " + reason;
-                  return head + " Try it again.";
-              }
               public static synchronized void reportPlayerOutcome(String system, String kind, String reason, boolean hard) {
                   /* v1.4.13 F3: a failed launch must not fail forever
                      on the same bad cache — invalidate it so the next
@@ -626,35 +506,10 @@ jobs:
                       invalidateFailedGameCache(system);
                   }
                   clearPlayerLaunchMarker();
-                  /* v2.0.5: a failure report names the opening route
-                     (consumed on every outcome — see the field note).
-                     Appended BEFORE the outcome is stored/delivered
-                     so the report, the library line and the
-                     Last game report all carry the same text. */
-                  String route = pendingPlayRoute;
-                  pendingPlayRoute = null;
-                  if ("failed".equals(kind) && route != null && !route.isEmpty()) {
-                      reason = (reason == null ? "" : reason) + " It was opened " + route + ".";
-                  }
                   if (hard || pendingOutcomeKind == null) {
                       pendingOutcomeSystem = system;
                       pendingOutcomeKind = kind;
                       pendingOutcomeReason = reason;
-                  }
-                  /* v2.0.5: write the durable report store NATIVELY,
-                     right here. In v2.0.4 the store write for a clean
-                     failure happened only inside the page's own
-                     handlePlayerOutcome (via recordGameReport), so
-                     the "backup" depended on the very delivery it
-                     backed up: one lost delivery and the text existed
-                     nowhere — not on the library screen, not in the
-                     Last game report — while the player's own speech
-                     (which needs no page) still played. Native writes
-                     already existed for the crash and silent-death
-                     paths; a clean failure now gets one too. */
-                  if ("failed".equals(kind) || "closed".equals(kind) || "hang".equals(kind)) {
-                      MainActivity a = instance;
-                      if (a != null) a.storeGameReport(composeOutcomeReport(system, kind, reason));
                   }
               }
               /* v1.4.13 F3: delete one game's extracted cache (the
@@ -707,32 +562,6 @@ jobs:
                   return new File(new File(a.getFilesDir(), "extracted-games"),
                       safe + "__" + (system == null ? "" : system));
               }
-              /* v2.0.4: the validated extract-once cache copy for a
-                 game, or null — a MainActivity-level twin of the
-                 bridge's validatedCachedFile (main.txt must name the
-                 file with a size AND the file on disk must be
-                 exactly that size), so the outcome paths can ask
-                 "was this game playing from our saved copy?" without
-                 a bridge instance. */
-              private static File cachedCopyFile(MainActivity a, String title, String system) {
-                  try {
-                      if (a == null) return null;
-                      File dir = cacheDirFor(a, title, system);
-                      File rec = new File(dir, "main.txt");
-                      if (!rec.isFile()) return null;
-                      BufferedReader r = new BufferedReader(new FileReader(rec));
-                      String name = null;
-                      long size = -1;
-                      try {
-                          name = r.readLine();
-                          String sizeLine = r.readLine();
-                          if (sizeLine != null) size = Long.parseLong(sizeLine.trim());
-                      } finally { r.close(); }
-                      if (name == null || name.trim().isEmpty() || size <= 0) return null;
-                      File f = new File(dir, name.trim());
-                      return (f.isFile() && f.length() == size) ? f : null;
-                  } catch (Exception e) { return null; }
-              }
               private static void deleteRecursiveStatic(File f) {
                   if (f == null) return;
                   if (f.isDirectory()) {
@@ -777,23 +606,6 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
-              /* Audio diagnostics (v2.0.0): the PS2 player reports
-                 once a second — actual frame rate, underrun count,
-                 average batch size, sample rate. Static here on
-                 MainActivity (not on the LynxosBridge inner class)
-                 so the Kotlin player can call it as
-                 MainActivity.reportPs2AudioDiag. Same prefs-backed
-                 pattern as the N64/PS1 lines. */
-              private static final String PS2_AUDIO_DIAG_KEY = "lastPs2AudioDiag";
-              public static void reportPs2AudioDiag(String text) {
-                  try {
-                      MainActivity a = instance;
-                      if (a == null || text == null) return;
-                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(PS2_AUDIO_DIAG_KEY, text).apply();
-                  } catch (Exception ignored) {}
-              }
-
               /* Silent-death marker (v1.4.5): the player Activity
                  sets this when it launches; a clean exit or a
                  reported outcome clears it. If MainActivity comes
@@ -811,47 +623,6 @@ jobs:
               private static final String PLAYER_STAGE_KEY = "playerLoadStage";
               private static final String PLAYER_BRIDGE_STEP_KEY = "playerBridgeStep";
               private static final String LAST_CLOSE_KEY = "lastPlayerClose";
-              /* v2.0.4: the last game report (crash report, silent
-                 death, or a reported failure), stored as plain text
-                 the page renders on the library screen and re-reads
-                 from the Last game report entry. The v2.0.3 combined
-                 crash report was only ever SPOKEN plus handed to the
-                 page through the one-shot outcome delivery — when
-                 that delivery's launch marker was stale or already
-                 consumed, no text ever reached the screen and Justin
-                 could not copy the report. This store is the durable
-                 copy: written natively the moment a report is built,
-                 read by the page on every library show, kept until a
-                 newer report replaces it or he dismisses it. */
-              private static final String LAST_REPORT_KEY = "lastGameReport";
-              /* v2.0.9: every write to the report store is stamped
-                 with the writing build's version code (this key).
-                 On the first launch of a newer build, migrateReport-
-                 Store discards any report an older build left —
-                 a leftover record must never outlive the build that
-                 wrote it (see migrateReportStore). */
-              private static final String LAST_REPORT_VERSION_KEY = "lastGameReportVersion";
-              /* v2.0.10: session accounting. Every launch mints a
-                 session id (the launch marker's own timestamp,
-                 minted in launchNativePlayer) and mirrors it in
-                 PLAYER_SESSION_KEY; every write to the report
-                 store stamps the session it belongs to in
-                 LAST_REPORT_SESSION_KEY (the player's incremental
-                 summary, an outcome stored by reportPlayerOutcome,
-                 a crash report — the crash's session is still the
-                 mirrored one, because a dead process never
-                 launched another). PLAYER_LIFECYCLE_END_KEY is
-                 the player's own stamp, written when it leaves
-                 the foreground peacefully (see the player's
-                 onPause/onDestroy). Together they let
-                 checkSilentPlayerDeath stand down for any
-                 session that left a trace, instead of composing
-                 "closed unexpectedly" for a user who simply
-                 walked away from a running game (the v2.0.9
-                 false report). */
-              private static final String PLAYER_SESSION_KEY = "playerSessionId";
-              private static final String LAST_REPORT_SESSION_KEY = "lastGameReportSession";
-              private static final String PLAYER_LIFECYCLE_END_KEY = "playerLifecycleEnd";
               /* Crash recorder (v1.4.9): the native bridge writes a
                  crash report to filesDir/n64-crash.txt when the N64
                  player dies in native code. The file is never
@@ -860,32 +631,11 @@ jobs:
                  shows and speaks again. */
               private static final String N64_CRASH_FILE = "n64-crash.txt";
               private static final String CRASH_DISMISSED_KEY = "n64CrashDismissed";
-              /* Crash recorder (v2.0.0): the PS2 bridge writes its
-                 crash report to filesDir/ps2-crash.txt. v2.0.9: the
-                 record is DELETED once checkPs2CrashReport has
-                 delivered it (the durable text lives in the report
-                 store) — the old fingerprint-only dismissal never
-                 fired, because the page no longer calls the dismiss
-                 bridge method, so the same ancient record was
-                 re-stored into the report on every launch, forever.
-                 The dismissed key remains only for pre-v2.0.9
-                 leftovers, which the first-run migration clears. */
-              private static final String PS2_CRASH_FILE = "ps2-crash.txt";
-              private static final String CRASH_DISMISSED_PS2_KEY = "ps2CrashDismissed";
               private static final long PLAYER_MARKER_MAX_AGE_MS = 10L * 60L * 1000L;
               /* F3 (v1.4.8): the marker carries the core too, so the
                  Last-game line can name it ("parallel" / "mupen";
                  "" for PlayStation, which has no core choice). */
               private static void setPlayerLaunchMarker(String system, String core, String title) {
-                  setPlayerLaunchMarker(system, core, title, System.currentTimeMillis());
-              }
-              /* v2.0.10: the marker's trailing timestamp IS the
-                 session id — launchNativePlayer mints it, passes
-                 it to the player as an intent extra, and it is
-                 mirrored in PLAYER_SESSION_KEY so store writes
-                 can attribute their report to this session even
-                 after the marker itself is cleared. */
-              private static void setPlayerLaunchMarker(String system, String core, String title, long sessionId) {
                   try {
                       MainActivity a = instance;
                       if (a == null) return;
@@ -895,23 +645,10 @@ jobs:
                          later still leaves it behind. A fresh launch
                          also clears the previous bridge step. */
                       a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(PLAYER_LAUNCH_KEY, system + "|" + (core == null ? "" : core) + "|" + title + "|" + sessionId)
-                          .putLong(PLAYER_SESSION_KEY, sessionId)
+                          .putString(PLAYER_LAUNCH_KEY, system + "|" + (core == null ? "" : core) + "|" + title + "|" + System.currentTimeMillis())
                           .remove(PLAYER_BRIDGE_STEP_KEY)
                           .commit();
                   } catch (Exception ignored) {}
-              }
-              /* The session the next report-store write belongs
-                 to: the most recently launched session (see
-                 PLAYER_SESSION_KEY). 0 when no session has ever
-                 launched — a 0 stamp can never match a real
-                 marker, so it stands nothing down. */
-              private static long currentReportSession() {
-                  try {
-                      MainActivity a = instance;
-                      if (a == null) return 0;
-                      return a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getLong(PLAYER_SESSION_KEY, 0);
-                  } catch (Exception ignored) { return 0; }
               }
               public static void clearPlayerLaunchMarker() {
                   try {
@@ -946,12 +683,9 @@ jobs:
                   } catch (Exception ignored) { return null; }
               }
               /* The marker carries the short system code ('n64' /
-                 'psx' / 'ps2'); the page maps it the same way for
-                 display. */
+                 'psx'); the page maps it the same way for display. */
               private static String systemDisplayName(String system) {
-                  if ("n64".equals(system)) return "Nintendo 64";
-                  if ("ps2".equals(system)) return "PlayStation 2";
-                  return "PlayStation";
+                  return "n64".equals(system) ? "Nintendo 64" : "PlayStation";
               }
               /* F5 (v1.4.7): visible record of a silent death, shown
                  as a line on the library screen until the next game
@@ -966,81 +700,8 @@ jobs:
                           display += " (" + ("mupen".equals(core) ? "Mupen" : "Parallel") + ")";
                       }
                       String record = display + " — " + title + " — closed unexpectedly. " + reason + " " + when;
-                      /* v2.0.4: the same record is also the stored
-                         game report — this one the page actually
-                         reads (see LAST_REPORT_KEY). v2.0.10: the
-                         write is stamped with its session, like
-                         every store write. */
                       getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(LAST_CLOSE_KEY, record)
-                          .putString(LAST_REPORT_KEY, record)
-                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode())
-                          .putLong(LAST_REPORT_SESSION_KEY, currentReportSession()).commit();
-                  } catch (Exception ignored) {}
-              }
-              /* v2.0.4: store a game report as the durable,
-                 page-readable text (see LAST_REPORT_KEY). commit(),
-                 not apply() — a report built moments before a
-                 process death must survive it. */
-              private void storeGameReport(String text) {
-                  if (text == null || text.isEmpty()) return;
-                  try {
-                      getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                          .putString(LAST_REPORT_KEY, text)
-                          .putInt(LAST_REPORT_VERSION_KEY, appVersionCode())
-                          .putLong(LAST_REPORT_SESSION_KEY, currentReportSession()).commit();
-                  } catch (Exception ignored) {}
-              }
-              /* v2.0.9: this build's own version code, read from
-                 the installed package (the workflow stamps it into
-                 the manifest at build time). -1 when unreadable;
-                 the migration below treats an unreadable current
-                 code as "unknown" and migrates anyway, so an
-                 unstamped or foreign report can never slip past
-                 it on a technicality. */
-              private int appVersionCode() {
-                  try {
-                      android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
-                      if (android.os.Build.VERSION.SDK_INT >= 28) return (int) pi.getLongVersionCode();
-                      return pi.versionCode;
-                  } catch (Exception e) { return -1; }
-              }
-              /* v2.0.9: first-launch migration for the report
-                 store. Runs once per build (from onCreate, before
-                 any onResume check can re-store anything): when
-                 the stored report was written by a DIFFERENT build
-                 (older, or unstamped — every pre-v2.0.9 write is
-                 unstamped), discard it and everything that could
-                 resurrect it: the close record, a leftover PS2
-                 crash file (whose text belongs to the old build's
-                 era and was already delivered then), and its
-                 dismissal fingerprint. Then stamp the current
-                 build so later launches skip all of this. A crash
-                 file written by THIS build is never touched here:
-                 the migration has already run by the time one can
-                 exist. */
-              private void migrateReportStore() {
-                  try {
-                      int current = appVersionCode();
-                      android.content.SharedPreferences prefs =
-                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE);
-                      int stamped = prefs.getInt(LAST_REPORT_VERSION_KEY, -1);
-                      if (current > 0 && stamped == current) return;
-                      android.content.SharedPreferences.Editor e = prefs.edit()
-                          .remove(LAST_REPORT_KEY)
-                          .remove(LAST_CLOSE_KEY)
-                          .remove(CRASH_DISMISSED_PS2_KEY)
-                          /* v2.0.10: the session-accounting keys
-                             belong to the old build's sessions too —
-                             a leftover lifecycle stamp or session
-                             mirror must never account for a session
-                             of this build. */
-                          .remove(LAST_REPORT_SESSION_KEY)
-                          .remove(PLAYER_SESSION_KEY)
-                          .remove(PLAYER_LIFECYCLE_END_KEY)
-                          .putInt(LAST_REPORT_VERSION_KEY, current);
-                      e.commit();
-                      try { new File(getFilesDir(), PS2_CRASH_FILE).delete(); } catch (Exception ignored) {}
+                          .putString(LAST_CLOSE_KEY, record).commit();
                   } catch (Exception ignored) {}
               }
               private static String escapeJs(String s) {
@@ -1074,38 +735,6 @@ jobs:
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().remove(LAST_CLOSE_KEY).apply();
                       } catch (Exception ignored) {}
                   }
-                  /* v2.0.4: the stored game report (see
-                     LAST_REPORT_KEY). The page reads it on load and
-                     on every library show and renders it as the
-                     library's report line — the durable text copy
-                     the v2.0.3 report never had. Dismissing removes
-                     it; a newer report replaces it. */
-                  @JavascriptInterface
-                  public String getLastGameReport() {
-                      try {
-                          String v = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(LAST_REPORT_KEY, "");
-                          return v == null ? "" : v;
-                      } catch (Exception ignored) { return ""; }
-                  }
-                  @JavascriptInterface
-                  public void clearLastGameReport() {
-                      try {
-                          /* v2.0.10: the session stamp goes with
-                             the report — a dismissed report must
-                             not keep accounting for its session. */
-                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                              .remove(LAST_REPORT_KEY).remove(LAST_REPORT_SESSION_KEY).apply();
-                      } catch (Exception ignored) {}
-                  }
-                  /* The page records the exact outcome text it
-                     displayed, so a reported failure (which reaches
-                     the page through the one-shot outcome delivery,
-                     not the native report builders) is stored in
-                     the same durable place. */
-                  @JavascriptInterface
-                  public void recordGameReport(String text) {
-                      MainActivity.this.storeGameReport(text);
-                  }
                   /* Crash recorder (v1.4.9): the page shows the last
                      native crash report on the library screen, next
                      to the Last-game line but never overwriting it.
@@ -1130,30 +759,6 @@ jobs:
                           if (!f.exists()) return;
                           String fp = f.length() + "|" + f.lastModified();
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(CRASH_DISMISSED_KEY, fp).apply();
-                      } catch (Exception ignored) {}
-                  }
-                  /* Crash recorder (v2.0.0): the PS2 bridge's crash
-                     file, same pattern as the N64 one above, with
-                     its own dismissed fingerprint. The page reads
-                     both and shows whichever is newer. */
-                  @JavascriptInterface
-                  public String getLastPs2Crash() {
-                      try {
-                          File f = new File(getFilesDir(), PS2_CRASH_FILE);
-                          if (!f.exists() || f.length() == 0) return "";
-                          String fp = f.length() + "|" + f.lastModified();
-                          String dismissed = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(CRASH_DISMISSED_PS2_KEY, "");
-                          if (fp.equals(dismissed)) return "";
-                          return MainActivity.this.formatCrashSummary(f);
-                      } catch (Exception ignored) { return ""; }
-                  }
-                  @JavascriptInterface
-                  public void clearLastPs2Crash() {
-                      try {
-                          File f = new File(getFilesDir(), PS2_CRASH_FILE);
-                          if (!f.exists()) return;
-                          String fp = f.length() + "|" + f.lastModified();
-                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(CRASH_DISMISSED_PS2_KEY, fp).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -1199,27 +804,6 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(PS1_AUDIO_DIAG_KEY).apply();
-                      } catch (Exception ignored) {}
-                  }
-
-                  /* Audio diagnostics (v2.0.0): the PS2 player
-                     reports once a second via
-                     MainActivity.reportPs2AudioDiag (static, on
-                     MainActivity so the Kotlin player can call
-                     it); the page reads it here. Same prefs-backed
-                     pattern as the N64 line. */
-                  @JavascriptInterface
-                  public String getLastPs2AudioDiag() {
-                      try {
-                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
-                              .getString(PS2_AUDIO_DIAG_KEY, "");
-                      } catch (Exception ignored) { return ""; }
-                  }
-                  @JavascriptInterface
-                  public void clearLastPs2AudioDiag() {
-                      try {
-                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                              .remove(PS2_AUDIO_DIAG_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -1419,24 +1003,6 @@ jobs:
                   /* Shared by both export paths: start the player
                      Activity for the finished game file. */
                   private void launchNativePlayer(File gameFile) {
-                      /* v2.0.9: snapshot the opening route for the
-                         player's clean-exit performance summary.
-                         pendingPlayRoute is set by the direct play
-                         paths (folder routes, local keeper) just
-                         before they post this launch, and consumed
-                         later by reportPlayerOutcome; the snapshot
-                         is a separate field, taken here, so the
-                         summary can name the channel even when no
-                         outcome is ever reported. Null for the
-                         page-driven flows — the player falls back
-                         to naming the channel from the file path. */
-                      lastLaunchRoute = pendingPlayRoute;
-                      /* v2.0.10: this play session's id — the
-                         launch marker's timestamp, minted here so
-                         the marker, the pref mirror and the
-                         player's intent extra all carry the SAME
-                         value (see setPlayerLaunchMarker). */
-                      long sessionId = System.currentTimeMillis();
                       Intent i;
                       if ("n64".equals(nativeSystem)) {
                           /* v1.5.0: Mupen GLES3 is the first-choice
@@ -1446,13 +1012,6 @@ jobs:
                           nativeCore = "mupen";
                           i = new Intent(MainActivity.this, NativeN64PlayerActivity.class);
                           i.putExtra("core", "mupen");
-                      } else if ("ps2".equals(nativeSystem)) {
-                          /* v2.0.0: PS2 games go to the dedicated
-                             PS2 player (Play! core, custom GL
-                             bridge). It picks its core build by
-                             ABI itself, so no core/system extra is
-                             needed — just the file and title. */
-                          i = new Intent(MainActivity.this, NativePs2PlayerActivity.class);
                       } else {
                           i = new Intent(MainActivity.this, NativePlayerActivity.class);
                           /* v1.6.0: the native player picks its core
@@ -1463,11 +1022,10 @@ jobs:
                       }
                       i.putExtra("gamePath", gameFile.getAbsolutePath());
                       i.putExtra("gameTitle", nativeTitle);
-                      i.putExtra("sessionId", sessionId);
                       startActivity(i);
                       gamePlaying = true;
                       nativePlayerLaunched = true;
-                      setPlayerLaunchMarker(nativeSystem, "n64".equals(nativeSystem) ? nativeCore : "", nativeTitle, sessionId);
+                      setPlayerLaunchMarker(nativeSystem, "n64".equals(nativeSystem) ? nativeCore : "", nativeTitle);
                   }
                   @JavascriptInterface
                   public void nativeCancel() {
@@ -1780,763 +1338,12 @@ jobs:
                       try { deleteRecursive(extractCacheDir(title, system)); } catch (Exception ignored) {}
                   }
 
-                  /* v2.0.4: the byte size of our validated cached
-                     copy of a game, for the page to compare against
-                     the size recorded in the library when the game
-                     was added — two independent witnesses: main.txt
-                     is written from the copy itself, so it can
-                     ratify a damaged copy; the library's size came
-                     from his file at add time. Returns the size
-                     only for a single-file cache (the main file is
-                     the whole game, named "<title>.bin"); -2 for a
-                     multi-file cache (main.txt names one file of a
-                     set — not comparable to the game's size); -1
-                     when there is no validated cache. */
-                  @JavascriptInterface
-                  public long nativeCachedSize(String title, String system) {
-                      try {
-                          File dir = extractCacheDir(title, system);
-                          File f = validatedCachedFile(dir);
-                          if (f == null) return -1;
-                          String safe = title == null ? "" : title.replaceAll("[^A-Za-z0-9._-]", "_");
-                          if (safe.isEmpty()) safe = "game";
-                          if (!f.getName().equals(safe + ".bin")) return -2;
-                          return f.length();
-                      } catch (Exception e) { return -1; }
-                  }
-
-                  /* v2.0.4: check our cached copy of a disc against
-                     the disc image's OWN structure — for library
-                     entries too old to carry a recorded size
-                     (pre-v2.0.4 adds), where the copy is the only
-                     thing left to check. Reads the ISO9660 primary
-                     volume descriptor out of the cached main file
-                     (a .cue resolves to its data file first): the
-                     descriptor declares how many blocks the disc
-                     holds, so the copy's true length is blocks ×
-                     the layout's sector size. Returns
-                     "ok:<expected>" when the copy is exactly that
-                     long, "bad:<expected>:<actual>" when it is
-                     not, and "unknown" when the copy is not an
-                     ISO9660 image we can check (compressed formats
-                     — .chd/.cso/.isz — prove nothing either way
-                     and are never condemned by this check). This
-                     validates OUR copy against the disc it claims
-                     to be — never his original file, which is not
-                     on this path at all. */
-                  @JavascriptInterface
-                  public String nativeCheckCachedDisc(String title, String system) {
-                      RandomAccessFile in = null;
-                      try {
-                          File dir = extractCacheDir(title, system);
-                          String[] parts = readMainFileParts(dir);
-                          if (parts == null) return "unknown";
-                          File f = new File(dir, parts[0]);
-                          if (!f.isFile() || f.length() <= 0) return "unknown";
-                          if (f.getName().toLowerCase(Locale.US).endsWith(".cue")) {
-                              File data = cueDataFile(f);
-                              if (data == null) return "unknown";
-                              f = data;
-                          }
-                          int[][] layouts = { {2048, 0}, {2352, 16}, {2352, 24}, {2336, 8} };
-                          in = new RandomAccessFile(f, "r");
-                          for (int i = 0; i < layouts.length; i++) {
-                              byte[] pvd = readSectorData(in, 16, layouts[i][0], layouts[i][1]);
-                              if (pvd == null || (pvd[0] & 0xFF) != 1) continue;
-                              if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1') continue;
-                              long blocks = le32(pvd, 80);
-                              if (blocks <= 0) continue;
-                              long expected = blocks * (long) layouts[i][0];
-                              return f.length() == expected
-                                  ? "ok:" + expected
-                                  : "bad:" + expected + ":" + f.length();
-                          }
-                          return "unknown";
-                      } catch (Exception e) {
-                          return "unknown";
-                      } finally {
-                          try { if (in != null) in.close(); } catch (Exception ignored) {}
-                      }
-                  }
-
-                  /* ---------- ROMs folder + play in place (v2.0.1) ----------
-                     The Lemuroid model Justin asked for: pick ONE
-                     folder once; the app scans it and lists every
-                     PS2 game in it; tapping a game plays it right
-                     where it sits — no upload, no download, no
-                     export. The folder grant is persistable and the
-                     tree URI is kept in prefs, so the folder is
-                     remembered across launches and rescanned on
-                     start (and from the Rescan button) — games
-                     added to the folder appear on their own. */
-
-                  /* Extensions the Play! core boots (its own
-                     valid_extensions list). A standalone .bin is
-                     NOT one — a .bin only plays as a .cue's disc
-                     file, exactly like the archive flow. */
-                  private boolean isPs2GameExt(String ext) {
-                      return "iso".equals(ext) || "chd".equals(ext) || "cso".equals(ext) ||
-                             "isz".equals(ext) || "elf".equals(ext);
-                  }
-                  private String extOfName(String name) {
-                      if (name == null) return "";
-                      int dot = name.lastIndexOf('.');
-                      return dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.US);
-                  }
-
-                  /* Open the system folder picker. The result
-                     lands in onActivityResult (ROMS_FOLDER_REQUEST),
-                     which saves the tree and tells the page. */
-                  @JavascriptInterface
-                  public void pickRomsFolder() {
-                      mainHandler.post(new Runnable() {
-                          @Override public void run() {
-                              Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                              intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
-                                              Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-                              try {
-                                  startActivityForResult(intent, ROMS_FOLDER_REQUEST);
-                              } catch (Exception e) {
-                                  evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(false);");
-                              }
-                          }
-                      });
-                  }
-
-                  /* The saved ROMs folder tree URI, or "" when no
-                     folder has been picked yet. */
-                  @JavascriptInterface
-                  public String romsFolderUri() {
-                      try {
-                          String s = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
-                              .getString(ROMS_FOLDER_URI_KEY, "");
-                          return s == null ? "" : s;
-                      } catch (Exception e) { return ""; }
-                  }
-
-                  /* Display name of one document ("" when unknown). */
-                  private String queryDisplayName(Uri docUri) {
-                      Cursor c = null;
-                      try {
-                          c = getContentResolver().query(docUri,
-                              new String[]{DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                              null, null, null);
-                          if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
-                      } catch (Exception ignored) {
-                      } finally { if (c != null) c.close(); }
-                      return "";
-                  }
-
-                  /* The saved folder's display name, for the
-                     library screen's folder note. */
-                  @JavascriptInterface
-                  public String romsFolderName() {
-                      try {
-                          String s = romsFolderUri();
-                          if (s.isEmpty()) return "";
-                          Uri treeUri = Uri.parse(s);
-                          String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
-                          return queryDisplayName(
-                              DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId));
-                      } catch (Exception e) { return ""; }
-                  }
-
-                  /* One folder level's documents:
-                     {docId, name, mime, size, parentDocId}. */
-                  private List<String[]> queryChildDocs(Uri treeUri, String parentDocId) {
-                      List<String[]> out = new ArrayList<>();
-                      Cursor c = null;
-                      try {
-                          Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
-                          c = getContentResolver().query(childrenUri, new String[]{
-                              DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                              DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                              DocumentsContract.Document.COLUMN_MIME_TYPE,
-                              DocumentsContract.Document.COLUMN_SIZE}, null, null, null);
-                          if (c != null) {
-                              while (c.moveToNext()) {
-                                  String id = c.isNull(0) ? "" : c.getString(0);
-                                  String name = c.isNull(1) ? "" : c.getString(1);
-                                  String mime = c.isNull(2) ? "" : c.getString(2);
-                                  String size = c.isNull(3) ? "-1" : String.valueOf(c.getLong(3));
-                                  out.add(new String[]{id, name, mime, size, parentDocId});
-                              }
-                          }
-                      } catch (Exception ignored) {
-                      } finally { if (c != null) c.close(); }
-                      return out;
-                  }
-
-                  /* Read a small document as text (a .cue sheet).
-                     Returns "" on any failure. */
-                  private String readDocText(Uri docUri, int maxBytes) {
-                      InputStream in = null;
-                      try {
-                          in = getContentResolver().openInputStream(docUri);
-                          if (in == null) return "";
-                          byte[] buf = new byte[maxBytes];
-                          int total = 0;
-                          while (total < maxBytes) {
-                              int n = in.read(buf, total, maxBytes - total);
-                              if (n < 0) break;
-                              total += n;
-                          }
-                          return new String(buf, 0, total, "UTF-8");
-                      } catch (Exception e) {
-                          return "";
-                      } finally {
-                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
-                      }
-                  }
-
-                  /* Scan the saved ROMs folder on a background
-                     thread; the result JSON reaches the page
-                     through window.__romsScanResult. Top level
-                     plus one level of subfolders (games often sit
-                     one folder deep). A .cue becomes a game only
-                     with its referenced disc file beside it, and
-                     that disc file is then claimed — never listed
-                     as a game of its own. */
-                  @JavascriptInterface
-                  public void scanRomsFolder() {
-                      new Thread(new Runnable() {
-                          @Override public void run() { doScanRomsFolder(); }
-                      }).start();
-                  }
-                  private void doScanRomsFolder() {
-                      JSONObject out = new JSONObject();
-                      try {
-                          String treeStr = romsFolderUri();
-                          if (treeStr.isEmpty()) {
-                              out.put("ok", false);
-                              out.put("error", "No ROMs folder has been picked yet.");
-                              deliverScanResult(out);
-                              return;
-                          }
-                          Uri treeUri = Uri.parse(treeStr);
-                          String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
-                          out.put("folderName", queryDisplayName(
-                              DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId)));
-                          List<String[]> docs = new ArrayList<>();
-                          List<String[]> top = queryChildDocs(treeUri, treeDocId);
-                          docs.addAll(top);
-                          for (String[] d : top) {
-                              if (DocumentsContract.Document.MIME_TYPE_DIR.equals(d[2])) {
-                                  docs.addAll(queryChildDocs(treeUri, d[0]));
-                              }
-                              if (docs.size() > 1000) break;
-                          }
-                          /* Pass 1: .cue sheets with their disc
-                             files (support rides along by name). */
-                          JSONArray games = new JSONArray();
-                          Set<String> claimed = new HashSet<>();
-                          Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+\"([^\"]+)\"");
-                          for (String[] d : docs) {
-                              if (!"cue".equals(extOfName(d[1]))) continue;
-                              Uri cueUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]);
-                              String cueText = readDocText(cueUri, 256 * 1024);
-                              if (cueText.isEmpty()) continue;
-                              JSONArray support = new JSONArray();
-                              for (String line : cueText.split("\\r\\n|\\n|\\r")) {
-                                  Matcher m = fileLine.matcher(line);
-                                  if (!m.find()) continue;
-                                  String want = safeFileName(m.group(1)).toLowerCase(Locale.US);
-                                  for (String[] sib : docs) {
-                                      if (!sib[4].equals(d[4])) continue;
-                                      if (!safeFileName(sib[1]).toLowerCase(Locale.US).equals(want)) continue;
-                                      JSONObject s = new JSONObject();
-                                      s.put("name", sib[1]);
-                                      s.put("docUri", DocumentsContract
-                                          .buildDocumentUriUsingTree(treeUri, sib[0]).toString());
-                                      support.put(s);
-                                      claimed.add(sib[0]);
-                                      break;
-                                  }
-                              }
-                              if (support.length() == 0) continue;
-                              JSONObject g = new JSONObject();
-                              g.put("title", titleOfName(d[1]));
-                              g.put("name", d[1]);
-                              g.put("ext", "cue");
-                              g.put("size", Long.parseLong(d[3]));
-                              g.put("docUri", cueUri.toString());
-                              g.put("support", support);
-                              games.put(g);
-                          }
-                          /* Pass 2: single-file games not claimed
-                             by a .cue. */
-                          for (String[] d : docs) {
-                              String ext = extOfName(d[1]);
-                              if (!isPs2GameExt(ext)) continue;
-                              if (claimed.contains(d[0])) continue;
-                              JSONObject g = new JSONObject();
-                              g.put("title", titleOfName(d[1]));
-                              g.put("name", d[1]);
-                              g.put("ext", ext);
-                              g.put("size", Long.parseLong(d[3]));
-                              g.put("docUri", DocumentsContract
-                                  .buildDocumentUriUsingTree(treeUri, d[0]).toString());
-                              g.put("support", new JSONArray());
-                              games.put(g);
-                          }
-                          out.put("ok", true);
-                          out.put("games", games);
-                      } catch (Exception e) {
-                          try {
-                              out.put("ok", false);
-                              out.put("error", "The ROMs folder could not be read. Pick it again.");
-                          } catch (Exception ignored) {}
-                      }
-                      deliverScanResult(out);
-                  }
-                  private String titleOfName(String name) {
-                      if (name == null) return "Untitled game";
-                      int dot = name.lastIndexOf('.');
-                      String t = dot > 0 ? name.substring(0, dot) : name;
-                      return t.isEmpty() ? "Untitled game" : t;
-                  }
-                  private void deliverScanResult(JSONObject out) {
-                      evalJs("if(window.__romsScanResult)window.__romsScanResult(" +
-                             JSONObject.quote(out.toString()) + ");");
-                  }
-
-                  /* ---------- play in place ---------- */
-
-                  /* Launch the PS2 player with a file that is
-                     already final: no export state, no cache
-                     bookkeeping — the file IS the game. */
-                  private void launchDirectGame(final String title, final File gameFile, final String routeLabel) {
-                      /* v2.0.5: remember which of our opening routes
-                         carried this game, so a failure report can
-                         name it (consumed by reportPlayerOutcome). */
-                      pendingPlayRoute = routeLabel;
-                      mainHandler.post(new Runnable() {
-                          @Override public void run() {
-                              nativeTitle = title;
-                              nativeSystem = "ps2";
-                              nativeCore = "";
-                              launchNativePlayer(gameFile);
-                          }
-                      });
-                  }
-                  private void directPlayResult(boolean ok, String reason) {
-                      evalJs("if(window.__directPlayResult)window.__directPlayResult(" +
-                             (ok ? "true" : "false") + "," + JSONObject.quote(reason == null ? "" : reason) + ");");
-                  }
-
-                  /* v2.0.5: actually OPEN the file — the only honest
-                     test. Under scoped storage (this app targets
-                     SDK 34 and holds no storage permission — the
-                     manifest declares INTERNET only) a shared-
-                     storage file can pass File.exists()/canRead()
-                     while open() is refused with EACCES: the ROMs
-                     folder grant is honored through the
-                     ContentResolver, not through raw paths. Route
-                     decisions made on stat/access checks alone
-                     handed the player paths the native bridge then
-                     could not open — the "could not be read"
-                     failure. openFailureWords returns null when
-                     the file truly opens; otherwise plain words
-                     for why it would not, which ride into the
-                     report when every route fails — naming OUR
-                     presentation problem, never his game. */
-                  private String openFailureWords(File f) {
-                      if (f == null) return "the file was not at the place the app expected";
-                      FileInputStream in = null;
-                      try {
-                          in = new FileInputStream(f);
-                          return null;
-                      } catch (Exception e) {
-                          return plainOpenWords(e);
-                      } finally {
-                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
-                      }
-                  }
-                  private String plainOpenWords(Exception e) {
-                      String m = e == null ? "" : String.valueOf(e.getMessage());
-                      if (m.contains("EACCES") || m.contains("EPERM") || m.contains("Permission denied")) {
-                          return "the app was not allowed to open the file where it tried";
-                      }
-                      if (m.contains("ENOENT") || m.contains("ENOTDIR") || m.contains("No such file")) {
-                          return "the file was not at the place the app expected";
-                      }
-                      if (m.contains("ELOOP")) return "the link to the file could not be followed";
-                      if (m.contains("EIO")) return "the device reported an error while reading the file";
-                      if (m.contains("ENOMEM")) return "the device ran out of memory";
-                      if (m.contains("EMFILE") || m.contains("ENFILE")) return "the app ran out of room to open files";
-                      return "the file could not be opened";
-                  }
-
-                  /* A document's real filesystem path, when it
-                     has one: external-storage documents (the
-                     primary volume and SD cards) and raw-path
-                     documents resolve directly. Anything else
-                     returns null and the caller falls back. */
-                  private File resolveDocumentFile(Uri docUri) {
-                      try {
-                          String docId = DocumentsContract.getDocumentId(docUri);
-                          if (docId == null) return null;
-                          if (docId.startsWith("raw:")) {
-                              File f = new File(docId.substring(4));
-                              return f.isFile() ? f : null;
-                          }
-                          if (!"com.android.externalstorage.documents".equals(docUri.getAuthority())) {
-                              return null;
-                          }
-                          int colon = docId.indexOf(':');
-                          if (colon <= 0) return null;
-                          String volume = docId.substring(0, colon);
-                          String rel = docId.substring(colon + 1);
-                          File root = null;
-                          if ("primary".equalsIgnoreCase(volume)) {
-                              root = Environment.getExternalStorageDirectory();
-                          } else if ("home".equalsIgnoreCase(volume)) {
-                              root = new File(Environment.getExternalStorageDirectory(), "Documents");
-                          } else {
-                              root = findVolumeRoot(volume);
-                          }
-                          if (root == null) return null;
-                          File f = rel.isEmpty() ? root : new File(root, rel);
-                          return f.isFile() ? f : null;
-                      } catch (Exception e) { return null; }
-                  }
-                  private File findVolumeRoot(String volumeId) {
-                      try {
-                          StorageManager sm = (StorageManager) getSystemService(STORAGE_SERVICE);
-                          if (sm != null) {
-                              for (StorageVolume v : sm.getStorageVolumes()) {
-                                  String uuid = v.getUuid();
-                                  if (uuid != null && uuid.equalsIgnoreCase(volumeId) &&
-                                      android.os.Build.VERSION.SDK_INT >= 30) {
-                                      File d = v.getDirectory();
-                                      if (d != null) return d;
-                                  }
-                              }
-                          }
-                      } catch (Exception ignored) {}
-                      File guess = new File("/storage/" + volumeId);
-                      return guess.isDirectory() ? guess : null;
-                  }
-
-                  /* Copy one document into a file; returns the
-                     byte count, or -1 on failure. */
-                  private long copyDocToFile(Uri docUri, File out) {
-                      InputStream in = null;
-                      try {
-                          in = getContentResolver().openInputStream(docUri);
-                          if (in == null) return -1;
-                          FileOutputStream fos = new FileOutputStream(out);
-                          long written = 0;
-                          try {
-                              byte[] buf = new byte[1024 * 1024];
-                              int n;
-                              while ((n = in.read(buf)) > 0) {
-                                  fos.write(buf, 0, n);
-                                  written += n;
-                              }
-                          } finally { fos.close(); }
-                          return written;
-                      } catch (Exception e) {
-                          return -1;
-                      } finally {
-                          if (in != null) { try { in.close(); } catch (Exception ignored) {} }
-                      }
-                  }
-
-                  /* Play a ROMs-folder game in place. Three
-                     routes, in order: (A) the document's real
-                     path — the normal case, the player opens the
-                     actual file in Justin's folder; (B) an open
-                     file descriptor reached through a symlink
-                     whose name carries the real extension (the
-                     core decides bootability by extension), the
-                     descriptor held for the whole session;
-                     (C) a one-time copy into the extract-once
-                     cache — only when neither direct route
-                     exists (a .cue with no real path needs its
-                     disc file beside it, which only a copy can
-                     arrange). Runs on a background thread because
-                     route C can move gigabytes; the result reaches
-                     the page through window.__directPlayResult. */
-                  @JavascriptInterface
-                  public String playFolderGame(final String title, final String docUriStr,
-                                               final String supportJson, final long expectedSize) {
-                      new Thread(new Runnable() {
-                          @Override public void run() { doPlayFolderGame(title, docUriStr, supportJson, expectedSize); }
-                      }).start();
-                      return "ok";
-                  }
-                  private void doPlayFolderGame(String title, String docUriStr, String supportJson,
-                                                long expectedSize) {
-                      try {
-                          Uri docUri = Uri.parse(docUriStr);
-                          String name = queryDisplayName(docUri);
-                          String ext = extOfName(name);
-                          /* v2.0.5: the cascade below now runs on
-                             OPEN failures, in this same play attempt
-                             — previously route A was chosen by
-                             canRead() (a stat/access check that never
-                             opens anything), the player was launched,
-                             and the bridge's fopen failed with no
-                             fallback at all: routes B and C existed
-                             but were unreachable once A "passed".
-                             lastOpenWords carries the plain-words
-                             reason from each failed open into the
-                             final report. */
-                          String lastOpenWords = null;
-                          /* Route A: real path — taken only when the
-                             file truly OPENS from that path. */
-                          File real = resolveDocumentFile(docUri);
-                          if (real != null) {
-                              String words = openFailureWords(real);
-                              if (words == null) {
-                                  launchDirectGame(title, real, "directly from your ROMs folder");
-                                  directPlayResult(true, "");
-                                  return;
-                              }
-                              lastOpenWords = words;
-                          }
-                          /* A finished route-C copy from an
-                             earlier play: use it instead of
-                             copying again. (Checked after route A
-                             on purpose — when the real file is
-                             reachable it stays authoritative, so a
-                             replaced game in the folder is never
-                             shadowed by a stale copy.) */
-                          File cached = validatedCachedFile(extractCacheDir(title, "ps2"));
-                          /* v2.0.4: validatedCachedFile only proves
-                             the copy matches its own record — the
-                             record is written from the copy itself.
-                             The folder scan recorded HIS file's true
-                             size; a copy that disagrees with it is
-                             our damaged copy, so drop it and let
-                             route B/C below make a fresh one. */
-                          if (cached != null && expectedSize > 0 && cached.length() != expectedSize) {
-                              deleteRecursive(extractCacheDir(title, "ps2"));
-                              MainActivity.this.announceSpoken("The saved copy our app made of " + title + " was damaged, so it is being made again.");
-                              cached = null;
-                          }
-                          if (cached != null) {
-                              launchDirectGame(title, cached, "from the copy our app saved");
-                              directPlayResult(true, "");
-                              return;
-                          }
-                          /* v2.0.9: the copy route (Route C) now runs
-                             BEFORE the held-fd link route — see
-                             makeFolderGameCopy for the reason: during
-                             play the disc is streamed in small synchronous
-                             reads, and the saved copy is the fastest
-                             channel the app can prove. The link route
-                             below remains as the last resort when a copy
-                             cannot be made (for example, no room). */
-                          File copied = makeFolderGameCopy(title, docUri, name, supportJson, expectedSize, lastOpenWords);
-                          if (copied != null) {
-                              launchDirectGame(title, copied, "from the copy our app saved");
-                              directPlayResult(true, "");
-                              return;
-                          }
-                          /* Route B: held fd + extension symlink
-                             (single-file games only). Last resort
-                             since v2.0.9: reached only when the
-                             copy route above could not be made —
-                             see makeFolderGameCopy for why the
-                             copy now goes first. */
-                          if (isPs2GameExt(ext)) {
-                              ParcelFileDescriptor pfd = null;
-                              try {
-                                  pfd = getContentResolver().openFileDescriptor(docUri, "r");
-                              } catch (Exception ignored) {}
-                              if (pfd != null) {
-                                  boolean linked = false;
-                                  try {
-                                      closeDirectGameFd();
-                                      directGameFd = pfd;
-                                      File linkDir = new File(getFilesDir(), "direct-links");
-                                      linkDir.mkdirs();
-                                      File link = new File(linkDir, safeFileName(title) + "." + ext);
-                                      if (link.exists()) link.delete();
-                                      Os.symlink("/proc/self/fd/" + pfd.getFd(), link.getAbsolutePath());
-                                      linked = link.exists();
-                                      if (linked) {
-                                          /* v2.0.5: prove the link
-                                             OPENS before committing —
-                                             exists() is another stat
-                                             check, and a link the
-                                             bridge cannot open would
-                                             strand the play exactly
-                                             like route A did. On
-                                             failure the fd is closed
-                                             below and the play fails. */
-                                          String linkWords = openFailureWords(link);
-                                          if (linkWords == null) {
-                                              launchDirectGame(title, link, "through a link our app holds open to the file in your ROMs folder");
-                                              directPlayResult(true, "");
-                                              return;
-                                          }
-                                          lastOpenWords = linkWords;
-                                          linked = false;
-                                      }
-                                  } catch (Exception ignored) {}
-                                  if (!linked) closeDirectGameFd();
-                              }
-                          }
-                          /* Every route failed: report the copy's own
-                             specific reason when it gave one, otherwise
-                             the general message with the last open
-                             problem. */
-                          if (folderCopyFailure != null) {
-                              directPlayResult(false, folderCopyFailure);
-                          } else {
-                              directPlayResult(false, "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
-                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".");
-                          }
-                      } catch (Exception e) {
-                          directPlayResult(false, "The game could not be started from your ROMs folder.");
-                      }
-                  }
-
-
-                  /* v2.0.9: Route C as a callable step — copy the
-                     folder game into the extract-once cache through
-                     the ContentResolver (the channel the folder
-                     grant actually covers) and return the copied
-                     main file, or null with folderCopyFailure set
-                     to plain words for the report. This route now
-                     runs BEFORE the held-fd link route. Why: during
-                     play, the core streams the disc in thousands of
-                     small synchronous reads. Through the link, every
-                     read lands on a descriptor owned by whatever
-                     provider sits behind the folder URI — a real
-                     file for the built-in storage provider, but a
-                     pipe through another process for USB and
-                     third-party providers, and the app cannot tell
-                     which it got. Through the copy, every read is a
-                     plain read of an app-private file on this
-                     device's own storage — the fastest channel the
-                     app has, and the same one every other play path
-                     uses. The copy costs minutes once per game
-                     (announced below, never silent) and is then
-                     reused on every later play; a folder game whose
-                     real path OPENS (route A) still plays in place
-                     and never reaches here. */
-                  private File makeFolderGameCopy(String title, Uri docUri, String name,
-                                                  String supportJson, long expectedSize,
-                                                  String lastOpenWords) {
-                      folderCopyFailure = null;
-                      try {
-                          MainActivity.this.announceSpoken("The direct ways of opening " + title + " did not work, so our app is saving its own copy of the game. This can take a while for a big game.");
-                          File tmpDir = extractCacheTempDir(title, "ps2");
-                          deleteRecursive(tmpDir);
-                          tmpDir.mkdirs();
-                          String mainName = baseNameOf(name.isEmpty() ? (title + ".iso") : name);
-                          File mainFile = new File(tmpDir, mainName);
-                          long written = copyDocToFile(docUri, mainFile);
-                          if (written <= 0) {
-                              deleteRecursive(tmpDir);
-                              folderCopyFailure = "The app tried every way it knows to open the game from your ROMs folder and none of them worked" +
-                                  (lastOpenWords != null ? " \u2014 the last problem was: " + lastOpenWords : "") + ".";
-                              return null;
-                          }
-                          /* v2.0.5: a copy that disagrees with the
-                             size the folder scan recorded is our
-                             damaged copy \u2014 remove it and say so,
-                             instead of handing the core short bytes
-                             and reporting a read failure. */
-                          if (expectedSize > 0 && written != expectedSize) {
-                              deleteRecursive(tmpDir);
-                              folderCopyFailure = "The copy our app made of the game came out the wrong size, so it was removed. Try playing it again and a fresh copy will be made.";
-                              return null;
-                          }
-                          try {
-                              JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
-                              for (int i = 0; i < support.length(); i++) {
-                                  JSONObject s = support.getJSONObject(i);
-                                  File sf = new File(tmpDir, baseNameOf(s.optString("name", "")));
-                                  if (copyDocToFile(Uri.parse(s.optString("docUri", "")), sf) <= 0) {
-                                      deleteRecursive(tmpDir);
-                                      folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
-                                      return null;
-                                  }
-                              }
-                          } catch (Exception e) {
-                              deleteRecursive(tmpDir);
-                              folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
-                              return null;
-                          }
-                          if (!writeMainFile(tmpDir, mainFile.getName(), written)) {
-                              deleteRecursive(tmpDir);
-                              folderCopyFailure = "The game could not be prepared on this device.";
-                              return null;
-                          }
-                          File dir = extractCacheDir(title, "ps2");
-                          deleteRecursive(dir);
-                          if (!tmpDir.renameTo(dir)) {
-                              deleteRecursive(tmpDir);
-                              folderCopyFailure = "The game could not be prepared on this device.";
-                              return null;
-                          }
-                          return new File(dir, mainFile.getName());
-                      } catch (Exception e) {
-                          folderCopyFailure = "The game could not be prepared on this device.";
-                          return null;
-                      }
-                  }
-
-                  /* Play a game that was added on this device (a
-                     single-file local add) in place, from the
-                     native-side copy kept when the file was
-                     picked (see keepLocalCopyOfPickedFile).
-                     Returns "ok" when the player was launched;
-                     anything else means no copy exists and the
-                     page falls back to its normal flow. */
-                  @JavascriptInterface
-                  public String playLocalFile(String title, String fileName, long expectedSize) {
-                      try {
-                          if (fileName == null || fileName.isEmpty()) return "missing";
-                          File f = new File(new File(getFilesDir(), "local-games"), safeFileName(fileName));
-                          if (!f.isFile() || f.length() <= 0) return "missing";
-                          /* v2.0.4: the keeper copy is OUR copy of
-                             his file, made when the game was added.
-                             The library recorded his file's true
-                             size at add time; a keeper that
-                             disagrees with it is damaged — delete
-                             it and say "badcopy", so the page makes
-                             a fresh copy through its normal flow
-                             instead of handing the core bad bytes. */
-                          if (expectedSize > 0 && f.length() != expectedSize) {
-                              f.delete();
-                              return "badcopy";
-                          }
-                          /* v2.0.5: same open proof as the folder
-                             routes — the keeper copy lives in app-
-                             private storage, so an open failure here
-                             means the copy itself is unusable; report
-                             "missing" and let the page cascade to its
-                             normal export flow rather than launching
-                             a player that can only fail its probe. */
-                          if (openFailureWords(f) != null) return "missing";
-                          pendingPlayRoute = "from the copy our app saved when you added the game";
-                          final File gameFile = f;
-                          final String t = title;
-                          mainHandler.post(new Runnable() {
-                              @Override public void run() {
-                                  nativeTitle = t;
-                                  nativeSystem = "ps2";
-                                  nativeCore = "";
-                                  launchNativePlayer(gameFile);
-                              }
-                          });
-                          return "ok";
-                      } catch (Exception e) { return "missing"; }
-                  }
-
-                  /* ===== Cover art (v2.0.3) =====
+                  /* ===== Cover art (v2.0.3, restored in v2.1.0) =====
                      A separate feature from the player code
                      above; nothing here is on a play path. The
-                     page asks for a game's disc serial
-                     (readPs2Serial), checks for a downloaded
-                     cover (coverFileUrl), and downloads run in
-                     the background (requestCover). Covers live in
+                     page checks for a downloaded cover
+                     (coverFileUrl), and downloads run in the
+                     background (requestCover). Covers live in
                      filesDir/covers/<key>.png, downloaded once. */
 
                   /* A cover key is a bare file stem (a serial or
@@ -2648,269 +1455,22 @@ jobs:
                           try { if (in != null) in.close(); } catch (Exception ignored) {}
                       }
                   }
+              }
 
-                  /* The game's disc serial (e.g. "SLUS-20643")
-                     read from SYSTEM.CNF inside the disc image,
-                     or "" when no local file can be found or the
-                     image holds no serial. Candidate files, in
-                     order: the ROMs-folder document's real path,
-                     the on-device copy of a local add, the
-                     extract-once cache copy (a Drive game that
-                     has been played, or a folder game copied on
-                     the route-C path). A .cue resolves to the
-                     data file it points at. Only a few sectors
-                     are read — the whole image is never loaded. */
-                  @JavascriptInterface
-                  public String readPs2Serial(String title, String fileName, String docUri) {
-                      try {
-                          File cand = null;
-                          if (docUri != null && !docUri.isEmpty()) {
-                              cand = resolveDocumentFile(Uri.parse(docUri));
-                          }
-                          if (cand == null && fileName != null && !fileName.isEmpty()) {
-                              File lf = new File(new File(getFilesDir(), "local-games"), safeFileName(fileName));
-                              if (lf.isFile() && lf.length() > 0) cand = lf;
-                          }
-                          if (cand == null && title != null && !title.isEmpty()) {
-                              cand = validatedCachedFile(extractCacheDir(title, "ps2"));
-                          }
-                          if (cand == null) return "";
-                          if (cand.getName().toLowerCase(Locale.US).endsWith(".cue")) {
-                              File data = cueDataFile(cand);
-                              if (data == null) return "";
-                              cand = data;
-                          }
-                          String serial = readIsoSerial(cand);
-                          if ((serial == null || serial.isEmpty()) && docUri != null && !docUri.isEmpty()) {
-                              /* v2.0.5: the raw path is refused for
-                                 SAF-granted folder documents under
-                                 scoped storage (the same EACCES the
-                                 play routes hit), so a folder game's
-                                 serial never came from its disc —
-                                 its cover fell back to the title
-                                 lookup. Read the same sectors through
-                                 the ContentResolver instead: the
-                                 channel the grant actually covers.
-                                 (A .cue reached this way still
-                                 returns "" — its data file is a
-                                 different document this call cannot
-                                 address; title-fallback art covers
-                                 those, as before.) */
-                              String s2 = readIsoSerialViaResolver(Uri.parse(docUri));
-                              if (s2 != null && !s2.isEmpty()) serial = s2;
-                          }
-                          return serial == null ? "" : serial;
-                      } catch (Exception e) {
-                          return "";
+
+              /* Run a snippet in the page: the cover flow hands
+                 its download results back through here. Posted to
+                 the WebView's thread and guarded — a page that is
+                 not ready yet simply misses the call, and the
+                 page re-checks its covers whenever it renders. */
+              public void evalJs(final String js) {
+                  final WebView wv = webView;
+                  if (wv == null) return;
+                  wv.post(new Runnable() {
+                      @Override public void run() {
+                          try { wv.evaluateJavascript(js, null); } catch (Exception ignored) {}
                       }
-                  }
-
-                  /* The resolver twin of readIsoSerial (v2.0.5):
-                     read a bounded window from the START of the
-                     document — the volume descriptor, the root
-                     directory and SYSTEM.CNF all live in the first
-                     sectors of a PS2 image — and run the same
-                     layout scan over the bytes. 4 MB covers every
-                     layout's sector arithmetic for those structures
-                     with room to spare; a disc whose SYSTEM.CNF
-                     extent lies beyond the window simply yields ""
-                     and the title fallback applies, as it did when
-                     the raw path was refused. */
-                  private String readIsoSerialViaResolver(Uri docUri) {
-                      InputStream in = null;
-                      try {
-                          in = getContentResolver().openInputStream(docUri);
-                          if (in == null) return "";
-                          final int cap = 4 * 1024 * 1024;
-                          java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                          byte[] buf = new byte[65536];
-                          int n;
-                          while (bos.size() < cap && (n = in.read(buf, 0, Math.min(buf.length, cap - bos.size()))) > 0) {
-                              bos.write(buf, 0, n);
-                          }
-                          byte[] img = bos.toByteArray();
-                          if (img.length < 40000) return "";
-                          int[][] layouts = { {2048, 0}, {2352, 16}, {2352, 24}, {2336, 8} };
-                          for (int i = 0; i < layouts.length; i++) {
-                              String s = readIsoSerialLayoutBytes(img, layouts[i][0], layouts[i][1]);
-                              if (s != null && !s.isEmpty()) return s;
-                          }
-                      } catch (Exception ignored) {
-                      } finally {
-                          try { if (in != null) in.close(); } catch (Exception ignored) {}
-                      }
-                      return "";
-                  }
-
-                  /* readIsoSerialLayout over an in-memory window —
-                     identical scan, byte[] sector reads. */
-                  private String readIsoSerialLayoutBytes(byte[] img, int sector, int dataOff) throws Exception {
-                      byte[] pvd = readSectorDataBytes(img, 16, sector, dataOff);
-                      if (pvd == null || (pvd[0] & 0xFF) != 1) return "";
-                      if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1') return "";
-                      long rootExtent = le32(pvd, 156 + 2);
-                      long rootSize = le32(pvd, 156 + 10);
-                      if (rootExtent <= 0 || rootSize <= 0) return "";
-                      long[] cnf = null;
-                      long chunks = (rootSize + 2047) / 2048;
-                      if (chunks > 16) chunks = 16;
-                      for (long s = 0; s < chunks && cnf == null; s++) {
-                          byte[] dir = readSectorDataBytes(img, rootExtent + s, sector, dataOff);
-                          if (dir == null) break;
-                          int pos = 0;
-                          while (pos + 33 < 2048) {
-                              int len = dir[pos] & 0xFF;
-                              if (len == 0 || len < 33 || pos + len > 2048) break;
-                              int nameLen = dir[pos + 32] & 0xFF;
-                              if (nameLen > 0 && pos + 33 + nameLen <= 2048) {
-                                  String name = new String(dir, pos + 33, nameLen, "ISO-8859-1");
-                                  if (name.equalsIgnoreCase("SYSTEM.CNF;1") || name.equalsIgnoreCase("SYSTEM.CNF")) {
-                                      cnf = new long[] { le32(dir, pos + 2), le32(dir, pos + 10) };
-                                      break;
-                                  }
-                              }
-                              pos += len;
-                          }
-                      }
-                      if (cnf == null || cnf[0] <= 0) return "";
-                      byte[] data = readSectorDataBytes(img, cnf[0], sector, dataOff);
-                      if (data == null) return "";
-                      int use = (int) Math.min(cnf[1] > 0 ? cnf[1] : 2048, 2048);
-                      String text = new String(data, 0, use, "ISO-8859-1");
-                      return parseBootSerial(text);
-                  }
-
-                  private byte[] readSectorDataBytes(byte[] img, long sectorIndex, int sector, int dataOff) {
-                      long off = sectorIndex * (long) sector + dataOff;
-                      if (off < 0 || off + 2048 > img.length) return null;
-                      byte[] buf = new byte[2048];
-                      System.arraycopy(img, (int) off, buf, 0, 2048);
-                      return buf;
-                  }
-
-                  /* The data file a .cue sheet points at (its
-                     first FILE entry), beside the sheet. */
-                  private File cueDataFile(File cue) {
-                      BufferedReader r = null;
-                      try {
-                          r = new BufferedReader(new FileReader(cue));
-                          String line;
-                          while ((line = r.readLine()) != null) {
-                              String t = line.trim();
-                              if (t.length() > 5 && t.regionMatches(true, 0, "FILE", 0, 4)) {
-                                  int q1 = t.indexOf('"');
-                                  int q2 = t.lastIndexOf('"');
-                                  if (q1 >= 0 && q2 > q1) {
-                                      File f = new File(cue.getParentFile(), t.substring(q1 + 1, q2));
-                                      if (f.isFile()) return f;
-                                  }
-                              }
-                          }
-                      } catch (Exception ignored) {
-                      } finally {
-                          try { if (r != null) r.close(); } catch (Exception ignored) {}
-                      }
-                      return null;
-                  }
-
-                  /* ISO9660 serial extraction: the primary
-                     volume descriptor sits at sector 16 in every
-                     PS2 disc image layout (plain 2048; the
-                     2352-byte MODE2 layouts with the data area at
-                     +16 or +24; 2336-byte MODE1 at +8). Find
-                     SYSTEM.CNF in the root directory, read its
-                     BOOT2 line, normalise "SLUS_206.43" to
-                     "SLUS-20643". */
-                  private String readIsoSerial(File img) {
-                      int[][] layouts = { {2048, 0}, {2352, 16}, {2352, 24}, {2336, 8} };
-                      RandomAccessFile in = null;
-                      try {
-                          in = new RandomAccessFile(img, "r");
-                          for (int i = 0; i < layouts.length; i++) {
-                              String s = readIsoSerialLayout(in, layouts[i][0], layouts[i][1]);
-                              if (s != null && !s.isEmpty()) return s;
-                          }
-                      } catch (Exception ignored) {
-                      } finally {
-                          try { if (in != null) in.close(); } catch (Exception ignored) {}
-                      }
-                      return "";
-                  }
-
-                  private String readIsoSerialLayout(RandomAccessFile in, int sector, int dataOff) throws Exception {
-                      byte[] pvd = readSectorData(in, 16, sector, dataOff);
-                      if (pvd == null || (pvd[0] & 0xFF) != 1) return "";
-                      if (pvd[1] != 'C' || pvd[2] != 'D' || pvd[3] != '0' || pvd[4] != '0' || pvd[5] != '1') return "";
-                      /* Root directory record at offset 156. */
-                      long rootExtent = le32(pvd, 156 + 2);
-                      long rootSize = le32(pvd, 156 + 10);
-                      if (rootExtent <= 0 || rootSize <= 0) return "";
-                      long[] cnf = null;
-                      long chunks = (rootSize + 2047) / 2048;
-                      if (chunks > 16) chunks = 16;
-                      for (long s = 0; s < chunks && cnf == null; s++) {
-                          byte[] dir = readSectorData(in, rootExtent + s, sector, dataOff);
-                          if (dir == null) break;
-                          int pos = 0;
-                          while (pos + 33 < 2048) {
-                              int len = dir[pos] & 0xFF;
-                              if (len == 0 || len < 33 || pos + len > 2048) break;
-                              int nameLen = dir[pos + 32] & 0xFF;
-                              if (nameLen > 0 && pos + 33 + nameLen <= 2048) {
-                                  String name = new String(dir, pos + 33, nameLen, "ISO-8859-1");
-                                  if (name.equalsIgnoreCase("SYSTEM.CNF;1") || name.equalsIgnoreCase("SYSTEM.CNF")) {
-                                      cnf = new long[] { le32(dir, pos + 2), le32(dir, pos + 10) };
-                                      break;
-                                  }
-                              }
-                              pos += len;
-                          }
-                      }
-                      if (cnf == null || cnf[0] <= 0) return "";
-                      byte[] data = readSectorData(in, cnf[0], sector, dataOff);
-                      if (data == null) return "";
-                      int use = (int) Math.min(cnf[1] > 0 ? cnf[1] : 2048, 2048);
-                      String text = new String(data, 0, use, "ISO-8859-1");
-                      return parseBootSerial(text);
-                  }
-
-                  /* One 2048-byte data area of a sector, or null
-                     when the file is too short to hold it. */
-                  private byte[] readSectorData(RandomAccessFile in, long sectorIndex, int sector, int dataOff) throws Exception {
-                      long off = sectorIndex * (long) sector + dataOff;
-                      if (off < 0 || off + 2048 > in.length()) return null;
-                      byte[] buf = new byte[2048];
-                      in.seek(off);
-                      in.readFully(buf);
-                      return buf;
-                  }
-
-                  private long le32(byte[] b, int off) {
-                      return ((long) (b[off] & 0xFF)) | ((long) (b[off + 1] & 0xFF) << 8)
-                              | ((long) (b[off + 2] & 0xFF) << 16) | ((long) (b[off + 3] & 0xFF) << 24);
-                  }
-
-                  /* "BOOT2 = cdrom0:\SLUS_206.43;1" becomes
-                     "SLUS-20643" — GameTDB's key form. */
-                  private String parseBootSerial(String text) {
-                      String[] lines = text.split("\n");
-                      for (int i = 0; i < lines.length; i++) {
-                          String t = lines[i].trim();
-                          if (t.length() > 5 && t.regionMatches(true, 0, "BOOT2", 0, 5)) {
-                              int eq = t.indexOf('=');
-                              if (eq < 0) continue;
-                              String v = t.substring(eq + 1).trim();
-                              int bs = v.lastIndexOf('\\');
-                              if (bs >= 0) v = v.substring(bs + 1);
-                              int semi = v.indexOf(';');
-                              if (semi >= 0) v = v.substring(0, semi);
-                              v = v.trim().toUpperCase(Locale.US).replace('_', '-').replace(".", "");
-                              if (v.matches("[A-Z]{4}-[0-9]{4,5}[A-Z]?")) return v;
-                              return "";
-                          }
-                      }
-                      return "";
-                  }
+                  });
               }
 
               /* Shared with RemoteKeyService (the accessibility
@@ -2934,107 +1494,6 @@ jobs:
                   });
               }
 
-              /* Run a snippet in the page (v2.0.1): the ROMs folder
-                 flow hands its pick/scan/play results back through
-                 here. Posted to the WebView's thread and guarded —
-                 a page that is not ready yet simply misses the call,
-                 and the page re-asks on load. */
-              public void evalJs(final String js) {
-                  final WebView wv = webView;
-                  if (wv == null) return;
-                  wv.post(new Runnable() {
-                      @Override public void run() {
-                          try { wv.evaluateJavascript(js, null); } catch (Exception ignored) {}
-                      }
-                  });
-              }
-
-              /* Plain-file-name sanitiser (v2.0.1): basename plus
-                 the same character set the export flow's
-                 baseNameOf keeps, so a name computed here and a
-                 name computed there agree for plain file names. */
-              private static String safeFileName(String name) {
-                  if (name == null) return "";
-                  String base = name.replace('\\', '/');
-                  int slash = base.lastIndexOf('/');
-                  if (slash >= 0) base = base.substring(slash + 1);
-                  return base.replaceAll("[^A-Za-z0-9._-]", "_");
-              }
-
-              /* Close the held play-in-place descriptor, if any
-                 (v2.0.1). Called when a play session is over (the
-                 player returned) and before a new one replaces it. */
-              private void closeDirectGameFd() {
-                  if (directGameFd != null) {
-                      try { directGameFd.close(); } catch (Exception ignored) {}
-                      directGameFd = null;
-                  }
-              }
-
-              /* Keep a native-side copy of a game file picked in
-                 the Add Game screen (v2.0.1), so a game added on
-                 this device can later PLAY IN PLACE from
-                 filesDir/local-games instead of being pushed
-                 through the WebView chunk export again. Runs on a
-                 background thread; the copy lands as a temp file
-                 and is renamed into place only when complete, so
-                 the play side can trust any finished file it finds.
-                 Only PS2 game files are kept (this app is PS2-only
-                 now); anything else is the page's business as
-                 before. */
-              private void keepLocalCopyOfPickedFile(final Uri uri) {
-                  if (uri == null) return;
-                  new Thread(new Runnable() {
-                      @Override public void run() {
-                          try {
-                              String name = null;
-                              long size = -1;
-                              Cursor c = getContentResolver().query(uri, null, null, null, null);
-                              if (c != null) {
-                                  try {
-                                      if (c.moveToFirst()) {
-                                          int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                                          int si = c.getColumnIndex(OpenableColumns.SIZE);
-                                          if (ni >= 0) name = c.getString(ni);
-                                          if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
-                                      }
-                                  } finally { c.close(); }
-                              }
-                              if (name == null || name.isEmpty()) return;
-                              String lower = name.toLowerCase(Locale.US);
-                              if (!(lower.endsWith(".iso") || lower.endsWith(".chd") ||
-                                    lower.endsWith(".cso") || lower.endsWith(".isz") ||
-                                    lower.endsWith(".cue") || lower.endsWith(".elf"))) return;
-                              File dir = new File(getFilesDir(), "local-games");
-                              dir.mkdirs();
-                              File out = new File(dir, safeFileName(name));
-                              if (out.isFile() && size > 0 && out.length() == size) return;
-                              File tmp = new File(dir, safeFileName(name) + ".tmp");
-                              InputStream in = getContentResolver().openInputStream(uri);
-                              if (in == null) return;
-                              long written = 0;
-                              try {
-                                  FileOutputStream fos = new FileOutputStream(tmp);
-                                  try {
-                                      byte[] buf = new byte[1024 * 1024];
-                                      int n;
-                                      while ((n = in.read(buf)) > 0) {
-                                          fos.write(buf, 0, n);
-                                          written += n;
-                                      }
-                                  } finally { fos.close(); }
-                              } finally { in.close(); }
-                              if (written <= 0 || (size > 0 && written != size)) {
-                                  tmp.delete();
-                                  return;
-                              }
-                              if (out.exists() && !out.delete()) { tmp.delete(); return; }
-                              tmp.renameTo(out);
-                          } catch (Exception ignored) {}
-                      }
-                  }).start();
-              }
-
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
@@ -3044,11 +1503,6 @@ jobs:
                   }
                   webView = new WebView(this);
                   instance = this;
-                  /* v2.0.9: discard any game report an older build
-                     left behind (and the leftover crash record that
-                     could re-post it) before the first onResume
-                     check runs — see migrateReportStore. */
-                  migrateReportStore();
                   webView.setBackgroundColor(0xFF000000);
                   WebSettings s = webView.getSettings();
                   s.setJavaScriptEnabled(true);
@@ -3075,17 +1529,6 @@ jobs:
                           if (closedOutcomePending && !closedOutcomeDelivered) {
                               deliverClosedOutcome(closedOutcomeSystem, closedOutcomeReason);
                               scheduleClosedWatchdog();
-                          }
-                          /* v2.0.5: same third trigger for a pending
-                             clean outcome — a page that (re)loaded
-                             while the player was up (e.g. the Back-
-                             key escape reloads it) gets the outcome
-                             delivered into the fresh page, and the
-                             fresh page's init() also renders the
-                             natively-written store as backup. */
-                          if (outcomePending && !outcomeDelivered) {
-                              deliverPendingOutcome();
-                              scheduleOutcomeWatchdog();
                           }
                           if (pendingAuthUrl != null) {
                               final String u = pendingAuthUrl; pendingAuthUrl = null;
@@ -3147,54 +1590,34 @@ jobs:
                   if (nativePlayerLaunched) {
                       nativePlayerLaunched = false;
                       gamePlaying = false;
-                      /* The play session is over: release the
-                         play-in-place descriptor (v2.0.1). */
-                      closeDirectGameFd();
-                      /* v2.0.5: hand the outcome to the probe-and-
-                         retry delivery (deliverPendingOutcome) instead
-                         of the one-shot evaluateJavascript this block
-                         used to post — a single unconfirmed call that
-                         could be lost silently, and whose companion
-                         showScreen('library') call named a function
-                         that is not a window global, so the library
-                         stayed hidden even when the outcome landed.
-                         The durable store was already written by
-                         reportPlayerOutcome itself; this delivery is
-                         what puts the text on the visible screen. */
-                      String oSystem, oKind, oReason;
-                      synchronized (MainActivity.class) {
-                          oSystem = pendingOutcomeSystem;
-                          oKind = pendingOutcomeKind;
-                          oReason = pendingOutcomeReason;
-                          pendingOutcomeSystem = null;
-                          pendingOutcomeKind = null;
-                          pendingOutcomeReason = null;
-                      }
-                      if (oKind != null) {
-                          outcomeSystem = oSystem;
-                          outcomeKind = oKind;
-                          outcomeReason = oReason;
-                          outcomeAttempt = 0;
-                          outcomeDelivered = false;
-                          outcomeProbeOutstanding = false;
-                          outcomePending = true;
-                          deliverPendingOutcome();
-                          scheduleOutcomeWatchdog();
-                      } else if (webView != null) {
-                          /* No outcome recorded (a silent return):
-                             still bring the library forward — through
-                             the window global this time, twice, so a
-                             page mid-load gets the second call. */
-                          webView.evaluateJavascript(
-                              "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
-                          mainHandler.postDelayed(new Runnable() {
+                      if (webView != null) {
+                          webView.post(new Runnable() {
                               @Override public void run() {
-                                  if (webView != null) {
-                                      webView.evaluateJavascript(
-                                          "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
+                                  /* A player outcome to announce: the
+                                     player's own speech may be silent
+                                     on the TV, so the page says it
+                                     through TalkBack when we return. */
+                                  String oSystem, oKind, oReason;
+                                  synchronized (MainActivity.class) {
+                                      oSystem = pendingOutcomeSystem;
+                                      oKind = pendingOutcomeKind;
+                                      oReason = pendingOutcomeReason;
+                                      pendingOutcomeSystem = null;
+                                      pendingOutcomeKind = null;
+                                      pendingOutcomeReason = null;
                                   }
+                                  if (oKind != null) {
+                                      webView.evaluateJavascript(
+                                          "try{if(window.handlePlayerOutcome)window.handlePlayerOutcome('" +
+                                          escapeJs(oSystem) + "','" + escapeJs(oKind) + "','" +
+                                          escapeJs(oReason) + "');}catch(e){}",
+                                          null);
+                                  }
+                                  webView.evaluateJavascript(
+                                      "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
+                                      null);
                               }
-                          }, 800);
+                          });
                       }
                   }
                   /* Silent death: the player launched, but no outcome
@@ -3209,11 +1632,8 @@ jobs:
                      cause the silent-death path would only guess
                      at. checkN64CrashReport sets crashReportSpoken,
                      and startClosedOutcome skips its own voice when
-                     that is set, so Justin hears one message. The
-                     PS2 check (v2.0.0) runs right after and speaks
-                     only if the N64 check did not. */
+                     that is set, so Justin hears one message. */
                   checkN64CrashReport();
-                  checkPs2CrashReport();
                   checkSilentPlayerDeath();
               }
 
@@ -3258,53 +1678,6 @@ jobs:
                       core = "";
                       title = marker.substring(firstPipe + 1, lastPipe);
                   }
-                  /* v2.0.10: stand down when this session left a
-                     trace. Through v2.0.9 this check composed
-                     "closed unexpectedly" for ANY marker that
-                     survived to a resume — including a session
-                     the user simply walked away from (Justin
-                     left a running game to send a message; the
-                     system reaped the backgrounded app, and the
-                     next launch presented a silent-death report
-                     instead of the performance summary he should
-                     have found). A session is ACCOUNTED FOR, and
-                     this check clears its marker and says
-                     nothing, when any of these holds for the
-                     marker's own session id (its timestamp):
-                       - the player stamped a peaceful lifecycle
-                         end (it was paused/destroyed — the user
-                         left, or the system retired a backgrounded
-                         activity; a mid-play native death gets
-                         neither callback);
-                       - a report stamped with this session is
-                         already in the store (the player's
-                         incremental performance summary, or a
-                         crash report the crash check just stored
-                         — that path composes its own report);
-                       - an unconsumed PS2 crash record is still
-                         on disk (the crash check will deliver
-                         it; composing a vaguer message over it
-                         would only bury the real one).
-                     "Closed unexpectedly" is now composed ONLY
-                     for a session that left no trace at all. */
-                  try {
-                      android.content.SharedPreferences sp =
-                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE);
-                      boolean accounted = false;
-                      if (sp.getLong(PLAYER_LIFECYCLE_END_KEY, 0) == when) accounted = true;
-                      if (!accounted) {
-                          String storedReport = sp.getString(LAST_REPORT_KEY, "");
-                          if (sp.getLong(LAST_REPORT_SESSION_KEY, 0) == when
-                                  && storedReport != null && !storedReport.isEmpty()) {
-                              accounted = true;
-                          }
-                      }
-                      if (!accounted && "ps2".equals(system)) {
-                          File cf = new File(getFilesDir(), PS2_CRASH_FILE);
-                          if (cf.exists() && cf.length() > 0) accounted = true;
-                      }
-                      if (accounted) { clearPlayerLaunchMarker(); return; }
-                  } catch (Exception ignored) {}
                   final String stage = getPlayerLoadStage();
                   /* F4b: the bridge step is read BEFORE the marker is
                      cleared (clearing also removes the step). */
@@ -3317,35 +1690,11 @@ jobs:
                   } else {
                       reason = "It was still " + stage + ".";
                   }
-                  String fullReason;
-                  if ("ps2".equals(system) && ps2CrashCombinedStored && ps2CrashCombinedText != null) {
-                      /* v2.0.3: the crash recorder's combined
-                         report (already spoken by
-                         checkPs2CrashReport) is the banner text
-                         too — one message, not two versions. */
-                      fullReason = ps2CrashCombinedText;
-                  } else if (bridgeStep == null || bridgeStep.isEmpty()) {
+                  final String fullReason;
+                  if (bridgeStep == null || bridgeStep.isEmpty()) {
                       fullReason = reason;
                   } else {
                       fullReason = (reason.isEmpty() ? "" : reason + " ") + "Last graphics step: " + bridgeStep + ".";
-                  }
-                  /* v2.0.4: a PS2 death in the disc-read window —
-                     the stage was "loading the game", or the
-                     bridge died at "game starting" (the VM's first
-                     disc reads) — while the game was playing from
-                     our saved copy: the copy is ours, so remove it
-                     and let the next try make a fresh one, and say
-                     so in the report. (Justin's game files are
-                     proven good; a bad read from the cache indicts
-                     the copy, never the original.) When the game
-                     played from his folder or the keeper copy there
-                     is no validated cache copy, and nothing here
-                     fires. */
-                  if ("ps2".equals(system) &&
-                      ("loading the game".equals(stage) || "game starting".equals(bridgeStep)) &&
-                      cachedCopyFile(MainActivity.this, title, system) != null) {
-                      deleteRecursiveStatic(cacheDirFor(MainActivity.this, title, system));
-                      fullReason += " The copy our app saved has been removed, so the next try will make a fresh copy of your game.";
                   }
                   /* F5: leave a visible record on the library screen. */
                   storeLastPlayerClose(system, core, title, fullReason);
@@ -3384,146 +1733,6 @@ jobs:
                       speakCrashSummary(text);
                       crashReportSpoken = true;
                   } catch (Exception ignored) {}
-              }
-
-              /* Crash recorder (v2.0.0): the PS2 bridge's crash
-                 report (filesDir/ps2-crash.txt), same pattern as
-                 checkN64CrashReport. It does NOT reset
-                 crashReportSpoken: the N64 check runs first and its
-                 spoken summary wins; this speaks only when the N64
-                 check stayed silent. */
-              /* v2.0.3: the combined PS2 crash report, built by
-                 checkPs2CrashReport from the crash file and kept
-                 here so checkSilentPlayerDeath puts the SAME text
-                 on the library screen instead of composing its own
-                 vaguer one — one message, spoken and shown. */
-              private boolean ps2CrashCombinedStored = false;
-              private String ps2CrashCombinedText = null;
-
-              private void checkPs2CrashReport() {
-                  try {
-                      if (crashReportSpoken) return;
-                      File f = new File(getFilesDir(), PS2_CRASH_FILE);
-                      if (!f.exists() || f.length() == 0) return;
-                      String fp = f.length() + "|" + f.lastModified();
-                      String dismissed = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(CRASH_DISMISSED_PS2_KEY, "");
-                      if (fp.equals(dismissed)) return;
-                      String core = readCrashField(f, "core ");
-                      int sig = readCrashSignal(f);
-                      StringBuilder text = new StringBuilder();
-                      if (core != null && !core.isEmpty() && !"(none)".equals(core) && !"(unknown)".equals(core)) {
-                          text.append("PlayStation 2 closed because of a crash in the game code, signal ").append(sig).append(".");
-                      } else {
-                          text.append("The game closed because of a crash in the game code, signal ").append(sig).append(".");
-                      }
-                      /* v2.0.3: the bare signal line Justin got in
-                         v2.0.2 named neither the stage nor the
-                         place. Add the load stage (the player's
-                         own prefs breadcrumb), the last bridge
-                         step (the crash file's own record wins
-                         over the prefs copy), and the crash
-                         location (faulting library + offset from
-                         the recorder's "pc" line). Each part is
-                         included only when it was recorded. */
-                      String stage = getPlayerLoadStage();
-                      if (stage != null && !stage.isEmpty()) {
-                          if ("running".equals(stage)) {
-                              text.append(" It was already running when it closed.");
-                          } else {
-                              text.append(" It was still ").append(stage).append(".");
-                          }
-                      }
-                      String step = readCrashField(f, "step ");
-                      if (step == null || step.isEmpty() || "(none)".equals(step)) step = getPlayerBridgeStep();
-                      if (step != null && !step.isEmpty() && !"(none)".equals(step)) {
-                          text.append(" Last step: ").append(step).append(".");
-                      }
-                      String loc = readCrashLocation(f);
-                      if (loc != null && !loc.isEmpty()) {
-                          text.append(" Crash location: ").append(loc).append(".");
-                      }
-                      ps2CrashCombinedText = text.toString();
-                      ps2CrashCombinedStored = true;
-                      /* v2.0.4: store the report as durable text
-                         FIRST — the spoken copy and the page
-                         delivery are both one-shot, and in v2.0.3
-                         the text never reached the library screen
-                         when the silent-death marker was stale or
-                         already consumed. The page renders this
-                         store on every library show. (When a fresh
-                         marker exists, checkSilentPlayerDeath's
-                         record — which embeds this same text —
-                         replaces it below.) */
-                      storeGameReport(ps2CrashCombinedText);
-                      speakCrashSummary(ps2CrashCombinedText);
-                      crashReportSpoken = true;
-                      /* v2.0.9: the record is now CONSUMED. Through
-                         v2.0.8 this file was never deleted and its
-                         dismissal was a fingerprint only the page
-                         could set — but the page no longer calls
-                         the dismiss method, so the fingerprint was
-                         never recorded and this check re-stored the
-                         same crash text into the report store on
-                         EVERY resume: it overwrote the player's
-                         "game running" clear and the clean-exit
-                         performance summary after every session,
-                         which is why Last game report showed a
-                         crash from an old build forever. The
-                         durable text now lives in the store above;
-                         deleting the file makes delivery exactly
-                         once. A future crash writes a fresh file
-                         and is delivered the same way, once. */
-                      try { f.delete(); } catch (Exception ignored) {}
-                      try {
-                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                              .remove(CRASH_DISMISSED_PS2_KEY).apply();
-                      } catch (Exception ignored) {}
-                  } catch (Exception ignored) {}
-              }
-
-              /* v2.0.3: where the crash happened, in speakable
-                 form — "play_libretro_android.so at offset
-                 0x20db84" from the recorder's "pc" line (v2.0.3+
-                 bridges), falling back to the first useful trace
-                 frame, then to nothing. "" when the file holds
-                 nothing usable. */
-              private String readCrashLocation(File f) {
-                  String pc = readCrashField(f, "pc ");
-                  if (pc != null && !pc.isEmpty() && !"0x0".equals(pc)) {
-                      int plus = pc.indexOf('+');
-                      if (plus > 0) return pc.substring(0, plus) + " at offset " + pc.substring(plus + 1);
-                      return "address " + pc + ", not in a named library";
-                  }
-                  /* Older crash files have no pc line: use the
-                     first trace frame in a named library other
-                     than the bridge itself (its handler is always
-                     the first frame and names nothing). */
-                  BufferedReader r = null;
-                  try {
-                      r = new BufferedReader(new FileReader(f));
-                      String line;
-                      boolean inTrace = false;
-                      String firstNamed = null;
-                      while ((line = r.readLine()) != null) {
-                          if (line.equals("trace:")) { inTrace = true; continue; }
-                          if (!inTrace) continue;
-                          String fr = line.trim();
-                          int plus = fr.indexOf('+');
-                          if (plus <= 0 || !fr.substring(0, plus).endsWith(".so")) continue;
-                          if (firstNamed == null) firstNamed = fr;
-                          if (!fr.startsWith("liblynxos_ps2_jni.so")) {
-                              return fr.substring(0, plus) + " at offset " + fr.substring(plus + 1);
-                          }
-                      }
-                      if (firstNamed != null) {
-                          int plus = firstNamed.indexOf('+');
-                          return firstNamed.substring(0, plus) + " at offset " + firstNamed.substring(plus + 1);
-                      }
-                  } catch (Exception ignored) {
-                  } finally {
-                      try { if (r != null) r.close(); } catch (Exception ignored) {}
-                  }
-                  return "";
               }
 
               /* First "signal N" line of a crash report, or 0. */
@@ -3573,7 +1782,7 @@ jobs:
                  instead. The page renders this in a scrollable block
                  (white-space: pre-wrap). */
               private String formatCrashSummary(File f) {
-                  String sig = "", code = "", fault = "", core = "", step = "", pc = "";
+                  String sig = "", code = "", fault = "", core = "", step = "";
                   String bases = "";
                   java.util.ArrayList<String> trace = new java.util.ArrayList<String>();
                   BufferedReader r = null;
@@ -3587,7 +1796,6 @@ jobs:
                           else if (line.startsWith("fault ")) fault = line.substring(6).trim();
                           else if (line.startsWith("core ")) core = line.substring(5).trim();
                           else if (line.startsWith("step ")) step = line.substring(5).trim();
-                          else if (line.startsWith("pc ")) pc = line.substring(3).trim();
                           else if (line.startsWith("bases:")) bases = line.substring(6).trim();
                           else if (line.equals("trace:")) inTrace = true;
                           else if (inTrace) trace.add(line.trim());
@@ -3608,7 +1816,6 @@ jobs:
                   if (!fault.isEmpty() && codeVal > 0) { if (sb.length() > 0) sb.append(", "); sb.append("fault ").append(fault); }
                   if (!core.isEmpty() && !"(none)".equals(core)) { if (sb.length() > 0) sb.append(", "); sb.append("core ").append(core); }
                   if (!step.isEmpty() && !"(none)".equals(step)) { if (sb.length() > 0) sb.append(", "); sb.append("step ").append(step); }
-                  if (!pc.isEmpty() && !"0x0".equals(pc)) { if (sb.length() > 0) sb.append(", "); sb.append("pc ").append(pc); }
                   if (!bases.isEmpty()) sb.append("\nbases ").append(bases);
                   if (!trace.isEmpty()) {
                       sb.append("\ntrace");
@@ -3617,17 +1824,15 @@ jobs:
                   return sb.toString();
               }
 
-              /* Crash summary (v1.4.9; TEXT ONLY as of v2.0.8):
+              /* Crash summary (v1.4.9; TEXT ONLY as of v2.1.0):
                  a Toast with the full text. This used to also
                  speak through a short-lived TextToSpeech; every
                  automatic spoken announcement was removed at
                  Justin's request — the crash text itself is
-                 unchanged and still lands in the durable Last
-                 game report store and on the library screen. The
-                 name is kept so the call sites do not churn, and
-                 crashReportSpoken now simply means "the summary
-                 was already shown", so the second check does not
-                 show it again. */
+                 unchanged. The name is kept so the call sites do
+                 not churn, and crashReportSpoken now simply means
+                 "the summary was already shown", so the second
+                 check does not show it again. */
               private void speakCrashSummary(final String text) {
                   try {
                       Toast.makeText(this, text, Toast.LENGTH_LONG).show();
@@ -3635,12 +1840,12 @@ jobs:
               }
 
               /* F1/F2 (v1.4.7): start a closed-outcome delivery. The
-                 Toast fires immediately — the page live region
-                 alone can be missed after a process death, because
-                 TalkBack has no focus on the freshly restarted
-                 WebView. The page delivery then runs best-effort,
-                 driven by three triggers: the probe below, the
-                 Handler watchdog, and onPageFinished. */
+                 announcement Toast fires immediately — the
+                 page live region alone is silent after a process
+                 death, because TalkBack has no focus on the freshly
+                 restarted WebView. The page delivery then runs
+                 best-effort, driven by three triggers: the probe
+                 below, the Handler watchdog, and onPageFinished. */
               private void startClosedOutcome(String system, String reason) {
                   closedOutcomeSystem = system;
                   closedOutcomeReason = reason;
@@ -3660,7 +1865,7 @@ jobs:
 
               /* F1: the closed path gets its own announcement —
                  the shared announce path (a Toast carrying the
-                 full text; text only since v2.0.8). The name is
+                 full text; text only since v2.1.0). The name is
                  kept from its old spoken form. */
               private void speakClosedOutcome(String system, String reason) {
                   announceSpoken("The " + systemDisplayName(system) + " game closed unexpectedly. " + reason);
@@ -3669,10 +1874,9 @@ jobs:
               /* v1.4.13 F5: shared visible announce path. Posted to
                  the main thread so bridge calls — which run off the
                  UI thread — can use it too. Used for cache-record
-                 and free-space failures, the closed-outcome
-                 announcer, and the PS2 play-setup notices (the
-                 damaged-copy and route-C copy messages).
-                 v2.0.8: TEXT ONLY. This used to also speak through
+                 and free-space failures, and the closed-outcome
+                 announcer.
+                 v2.1.0: TEXT ONLY. This used to also speak through
                  a short-lived TextToSpeech; Justin asked for every
                  automatic spoken announcement to go — the words
                  stay, as a Toast (which TalkBack reads), and the
@@ -3688,41 +1892,6 @@ jobs:
                   });
               }
 
-              /* Pending-outcome delivery state (v2.0.5): a CLEAN
-                 player outcome (failed / stopped / hang / no
-                 picture) used to be handed to the page by ONE
-                 evaluateJavascript posted from onResume — no probe,
-                 no retry, no confirmation. When it was lost, the
-                 library never showed the report (the player's own
-                 speech, which needs no page, still played — the
-                 exact split Justin reported on v2.0.3 and v2.0.4).
-                 This mirrors the closed-outcome machinery above
-                 (F1/F2, the delivery that demonstrably put the
-                 banner on his library screen in v2.0.0/v2.0.1):
-                 probe for the page handler, retry under a watchdog,
-                 onPageFinished as a third trigger, delivered-flag
-                 against doubles. It delivers the REAL outcome kind,
-                 not a synthesized "closed". */
-              private boolean outcomePending = false;
-              private boolean outcomeDelivered = false;
-              private String outcomeSystem = null;
-              private String outcomeKind = null;
-              private String outcomeReason = null;
-              private int outcomeAttempt = 0;
-              private int outcomeProbeToken = 0;
-              private boolean outcomeProbeOutstanding = false;
-              private final Runnable outcomeWatchdog = new Runnable() {
-                  @Override public void run() {
-                      if (!outcomePending || outcomeDelivered) return;
-                      outcomeAttempt++;
-                      if (outcomeAttempt > 20) { finishOutcomeDelivery(); return; }
-                      if (!outcomeProbeOutstanding) {
-                          deliverPendingOutcome();
-                      }
-                      scheduleOutcomeWatchdog();
-                  }
-              };
-
               private void scheduleClosedWatchdog() {
                   mainHandler.removeCallbacks(closedOutcomeWatchdog);
                   mainHandler.postDelayed(closedOutcomeWatchdog, 600);
@@ -3735,63 +1904,6 @@ jobs:
                   closedOutcomeAttempt = 0;
                   closedProbeOutstanding = false;
                   mainHandler.removeCallbacks(closedOutcomeWatchdog);
-              }
-
-              private void scheduleOutcomeWatchdog() {
-                  mainHandler.removeCallbacks(outcomeWatchdog);
-                  mainHandler.postDelayed(outcomeWatchdog, 600);
-              }
-
-              private void finishOutcomeDelivery() {
-                  outcomePending = false;
-                  outcomeSystem = null;
-                  outcomeKind = null;
-                  outcomeReason = null;
-                  outcomeAttempt = 0;
-                  outcomeProbeOutstanding = false;
-                  mainHandler.removeCallbacks(outcomeWatchdog);
-              }
-
-              /* Deliver the pending outcome to the page (v2.0.5).
-                 First brings the library screen forward through the
-                 page's window-global __showLibrary: the bare
-                 showScreen('library') call this replaces could
-                 never work — showScreen lives inside the page
-                 script's own scope, not on window, in every version
-                 — so after a clean failure the outcome line was set
-                 inside a still-hidden library screen, and the Back
-                 key escape reloaded the page before init() ever
-                 rendered the stored report (init did not render it
-                 at all). The two evaluateJavascript calls queue in
-                 order, so the library is shown before the outcome
-                 lands in it. */
-              private void deliverPendingOutcome() {
-                  if (!outcomePending || outcomeDelivered || webView == null) return;
-                  if (outcomeAttempt > 20) { finishOutcomeDelivery(); return; }
-                  if (outcomeProbeOutstanding) return;
-                  outcomeProbeOutstanding = true;
-                  final int token = ++outcomeProbeToken;
-                  webView.evaluateJavascript(
-                      "(typeof window.handlePlayerOutcome === 'function') ? '1' : '0'",
-                      new ValueCallback<String>() {
-                          @Override public void onReceiveValue(String value) {
-                              outcomeProbeOutstanding = false;
-                              if (token != outcomeProbeToken || !outcomePending || outcomeDelivered) return;
-                              if ("\"1\"".equals(value) || "1".equals(value)) {
-                                  webView.evaluateJavascript(
-                                      "try{if(window.__showLibrary)window.__showLibrary();}catch(e){}", null);
-                                  webView.evaluateJavascript(
-                                      "try{if(window.handlePlayerOutcome)window.handlePlayerOutcome('" +
-                                      escapeJs(outcomeSystem) + "','" + escapeJs(outcomeKind) + "','" +
-                                      escapeJs(outcomeReason) + "');}catch(e){}", null);
-                                  outcomeDelivered = true;
-                                  finishOutcomeDelivery();
-                              } else {
-                                  outcomeAttempt++;
-                                  scheduleOutcomeWatchdog();
-                              }
-                          }
-                      });
               }
 
               /* The page may not be loaded yet when we come back
@@ -3866,31 +1978,6 @@ jobs:
                       }
                       fileChooserCallback.onReceiveValue(results);
                       fileChooserCallback = null;
-                      /* v2.0.1: also keep a native-side copy of a
-                         picked PS2 game file, so an on-device add
-                         can play in place later (see
-                         keepLocalCopyOfPickedFile). */
-                      if (results != null && results.length > 0) {
-                          keepLocalCopyOfPickedFile(results[0]);
-                      }
-                  }
-                  if (requestCode == ROMS_FOLDER_REQUEST) {
-                      /* ROMs folder pick (v2.0.1): take the
-                         persistable read grant, remember the tree,
-                         and tell the page — it rescans right away,
-                         so the games appear without another tap. */
-                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
-                          Uri treeUri = data.getData();
-                          try {
-                              getContentResolver().takePersistableUriPermission(
-                                  treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                          } catch (Exception ignored) {}
-                          getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
-                              .putString(ROMS_FOLDER_URI_KEY, treeUri.toString()).apply();
-                          evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(true);");
-                      } else {
-                          evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(false);");
-                      }
                   }
               }
 
@@ -4213,7 +2300,6 @@ jobs:
               protected void onDestroy() {
                   if (instance == this) instance = null;
                   try { mainHandler.removeCallbacks(closedOutcomeWatchdog); } catch (Exception ignored) {}
-                  try { mainHandler.removeCallbacks(outcomeWatchdog); } catch (Exception ignored) {}
                   try { if (webView != null) webView.destroy(); } catch (Exception ignored) {}
                   super.onDestroy();
               }
@@ -4301,11 +2387,11 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build native bridges (CMake)
+      - name: Build native N64 bridge (CMake)
         # AGP names this task externalNativeBuildRelease (there is no
-        # buildCMakeRelease task): it compiles the C bridges (N64 and
-        # PS2) so a native error fails here, fast, instead of inside
-        # the APK build below. assembleRelease would build it anyway.
+        # buildCMakeRelease task): it compiles the C bridge so a
+        # native error fails here, fast, instead of inside the APK
+        # build below. assembleRelease would build it anyway.
         run: gradle :app:externalNativeBuildRelease
 
       - name: Build release APK (unsigned)
