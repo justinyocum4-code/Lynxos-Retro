@@ -620,9 +620,12 @@
   // launch marker with a 10-minute life. Now the native side
   // stores the text the moment a report is built, and this
   // renders the store every time the library shows. The report
-  // stays until a newer one replaces it or Justin dismisses it
-  // on the report screen — starting a game no longer erases it
-  // unread.
+  // stays until a newer one replaces it, Justin dismisses it on
+  // the report screen, or a game reaches the running state —
+  // the player itself clears the store then (v2.0.6), so a stale
+  // failure stops resurfacing after a successful play. Merely
+  // starting a game does not erase it: a launch that fails still
+  // leaves its report behind.
 
   function storedReportText() {
     try {
