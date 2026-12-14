@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.6'
+        default: '2.0.7'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '56'
+        default: '57'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation 2 games now fill the screen. The player runs in landscape and the picture is scaled to fill the screen while keeping its proper shape, with black bars only where the shape needs them, instead of sitting small in the bottom-left corner. The touch buttons are laid out for landscape and no longer overlap, and the Select and Start labels stay whole. An old game report no longer reappears after a game starts successfully. Cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
+        default: 'PlayStation 2 games should play a little steadier. The player now keeps time against a steady schedule instead of drifting a little more with every frame, gently adjusts its pace to match the phone sound clock so the picture and sound stop fighting, and runs the game engine on a higher-priority thread. This smooths out unevenness — it cannot make a heavy game run faster than the engine and the phone graphics chip allow. The full-screen picture, cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
 
 jobs:
   build:
