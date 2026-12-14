@@ -1182,7 +1182,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         parent: RelativeLayout,
         text: String,
         description: String,
-        button: JoypadButton,
+        button: Int,
         place: RelativeLayout.LayoutParams.() -> Unit
     ) {
         val b = touchButton(text, description) { down ->
@@ -1288,7 +1288,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     /** A horizontal row of action buttons, bottom-right — the
      * Sega pads put their buttons in a row, not a diamond. Each
      * entry is (label, spoken name, RetroPad id). */
-    private fun addButtonRow(root: FrameLayout, buttons: List<Triple<String, String, JoypadButton>>) {
+    private fun addButtonRow(root: FrameLayout, buttons: List<Triple<String, String, Int>>) {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.layoutParams = FrameLayout.LayoutParams(
@@ -1331,7 +1331,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * core takes it from RetroPad Start; the Atari switches
      * are RetroPad Select and Start in the Stella core). */
     private fun addCenterRow(root: FrameLayout) {
-        val buttons: List<Triple<String, String, JoypadButton>>
+        val buttons: List<Triple<String, String, Int>>
         val widthDp: Int
         val textSp: Float
         when (gameSystem) {
@@ -1399,7 +1399,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         root: FrameLayout,
         text: String,
         description: String,
-        button: JoypadButton,
+        button: Int,
         side: Int,
         topMarginDp: Int
     ) {
