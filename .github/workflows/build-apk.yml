@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.0.7'
+        default: '2.0.8'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '57'
+        default: '58'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'PlayStation 2 games should play a little steadier. The player now keeps time against a steady schedule instead of drifting a little more with every frame, gently adjusts its pace to match the phone sound clock so the picture and sound stop fighting, and runs the game engine on a higher-priority thread. This smooths out unevenness — it cannot make a heavy game run faster than the engine and the phone graphics chip allow. The full-screen picture, cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
+        default: 'PlayStation 2 sound should play steadier: the player now banks much more sound ahead and bridges the short gaps when the engine runs behind, instead of dropping to silence, and it asks the phone screen for the 60-per-second rate the games are timed to. After a game ends normally, the Last game report screen holds a short performance summary with the real numbers (average frames a second, sound underruns) — it is labeled as not an error. Also, at your request: all spoken announcements are removed — the player and the library no longer speak on their own, and the how-to-play directions and the Read-it-aloud button are gone. The written Controls note on the library screen is removed too. Game reports still appear as text on the library screen and in Last game report, exactly as before. The full-screen picture, cover art, the card grid, the ROMs folder and play-in-place are unchanged.'
 
 jobs:
   build:
@@ -410,8 +410,7 @@ jobs:
 
           import android.app.Activity;
           import android.app.UiModeManager;
-          import android.speech.tts.TextToSpeech;
-          import android.speech.tts.UtteranceProgressListener;
+
           import android.content.Intent;
           import android.content.res.Configuration;
           import android.database.Cursor;
@@ -546,11 +545,11 @@ jobs:
               private boolean closedOutcomeDelivered = false;
               private int closedProbeToken = 0;
               private boolean closedProbeOutstanding = false;
-              private TextToSpeech closedTts = null;
-              /* Crash recorder (v1.4.9): its own TTS — the crash
-                 summary must not cut off the closed-outcome voice
-                 (or vice versa) by sharing one instance. */
-              private TextToSpeech crashTts = null;
+              /* Crash recorder (v1.4.9): whether the crash summary
+                 was already shown as text, so the silent-death
+                 path does not show a second, vaguer message over
+                 it. (Named for its old spoken form; since v2.0.8
+                 the summary is text only.) */
               private boolean crashReportSpoken = false;
               private final Runnable closedOutcomeWatchdog = new Runnable() {
                   @Override public void run() {
@@ -616,7 +615,7 @@ jobs:
                   /* v2.0.5: a failure report names the opening route
                      (consumed on every outcome — see the field note).
                      Appended BEFORE the outcome is stored/delivered
-                     so the spoken report, the library line and the
+                     so the report, the library line and the
                      Last game report all carry the same text. */
                   String route = pendingPlayRoute;
                   pendingPlayRoute = null;
@@ -3343,61 +3342,30 @@ jobs:
                   return sb.toString();
               }
 
-              /* Crash summary voice (v1.4.9): mirrors
-                 speakClosedOutcome — a Toast with the full text plus
-                 a short-lived TextToSpeech, shut down after the
-                 utterance (or after 15 s as a safety net). Own TTS
-                 instance so it cannot cut off, or be cut off by,
-                 the closed-outcome voice. */
+              /* Crash summary (v1.4.9; TEXT ONLY as of v2.0.8):
+                 a Toast with the full text. This used to also
+                 speak through a short-lived TextToSpeech; every
+                 automatic spoken announcement was removed at
+                 Justin's request — the crash text itself is
+                 unchanged and still lands in the durable Last
+                 game report store and on the library screen. The
+                 name is kept so the call sites do not churn, and
+                 crashReportSpoken now simply means "the summary
+                 was already shown", so the second check does not
+                 show it again. */
               private void speakCrashSummary(final String text) {
                   try {
                       Toast.makeText(this, text, Toast.LENGTH_LONG).show();
                   } catch (Exception ignored) {}
-                  try {
-                      if (crashTts != null) {
-                          try { crashTts.stop(); } catch (Exception ignored) {}
-                          try { crashTts.shutdown(); } catch (Exception ignored) {}
-                          crashTts = null;
-                      }
-                      final TextToSpeech[] holder = new TextToSpeech[1];
-                      final TextToSpeech tts = new TextToSpeech(this, new TextToSpeech.OnInitListener() {
-                          @Override public void onInit(int status) {
-                              TextToSpeech self = holder[0];
-                              if (status == TextToSpeech.SUCCESS && self != null) {
-                                  try { self.speak(text, TextToSpeech.QUEUE_FLUSH, null, "crash-report"); }
-                                  catch (Exception ignored) {}
-                              }
-                          }
-                      });
-                      holder[0] = tts;
-                      crashTts = tts;
-                      tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                          @Override public void onStart(String utteranceId) {}
-                          @Override public void onDone(String utteranceId) { shutdownCrashTts(tts); }
-                          @Override public void onError(String utteranceId) { shutdownCrashTts(tts); }
-                      });
-                      final TextToSpeech t = tts;
-                      mainHandler.postDelayed(new Runnable() {
-                          @Override public void run() { shutdownCrashTts(t); }
-                      }, 15000);
-                  } catch (Exception ignored) {}
-              }
-
-              private void shutdownCrashTts(TextToSpeech tts) {
-                  try {
-                      if (crashTts == tts) crashTts = null;
-                      tts.stop();
-                      tts.shutdown();
-                  } catch (Exception ignored) {}
               }
 
               /* F1/F2 (v1.4.7): start a closed-outcome delivery. The
-                 spoken announcement and Toast fire immediately — the
-                 page live region alone is silent after a process
-                 death, because TalkBack has no focus on the freshly
-                 restarted WebView. The page delivery then runs
-                 best-effort, driven by three triggers: the probe
-                 below, the Handler watchdog, and onPageFinished. */
+                 Toast fires immediately — the page live region
+                 alone can be missed after a process death, because
+                 TalkBack has no focus on the freshly restarted
+                 WebView. The page delivery then runs best-effort,
+                 driven by three triggers: the probe below, the
+                 Handler watchdog, and onPageFinished. */
               private void startClosedOutcome(String system, String reason) {
                   closedOutcomeSystem = system;
                   closedOutcomeReason = reason;
@@ -3415,70 +3383,34 @@ jobs:
                   scheduleClosedWatchdog();
               }
 
-              /* F1: the closed path gets its own voice — a short-lived
-                 TextToSpeech plus a Toast carrying the full text,
-                 mirroring the players' speakAndToast pattern. The TTS
-                 is shut down after the utterance completes (or after
-                 15 s as a safety net) so it cannot outlive the
-                 Activity. */
+              /* F1: the closed path gets its own announcement —
+                 the shared announce path (a Toast carrying the
+                 full text; text only since v2.0.8). The name is
+                 kept from its old spoken form. */
               private void speakClosedOutcome(String system, String reason) {
                   announceSpoken("The " + systemDisplayName(system) + " game closed unexpectedly. " + reason);
               }
 
-              /* v1.4.13 F5: shared spoken + visible announce path
-                 (Toast + short-lived TTS, the closed-outcome voice
-                 pattern). Posted to the main thread so bridge calls
-                 — which run off the UI thread — can use it too. Used
-                 for cache-record and free-space failures. */
+              /* v1.4.13 F5: shared visible announce path. Posted to
+                 the main thread so bridge calls — which run off the
+                 UI thread — can use it too. Used for cache-record
+                 and free-space failures, the closed-outcome
+                 announcer, and the PS2 play-setup notices (the
+                 damaged-copy and route-C copy messages).
+                 v2.0.8: TEXT ONLY. This used to also speak through
+                 a short-lived TextToSpeech; Justin asked for every
+                 automatic spoken announcement to go — the words
+                 stay, as a Toast (which TalkBack reads), and the
+                 app makes no speech of its own anymore. The name
+                 is kept so the many call sites do not churn. */
               private void announceSpoken(final String text) {
                   mainHandler.post(new Runnable() {
                       @Override public void run() {
                           try {
                               Toast.makeText(MainActivity.this, text, Toast.LENGTH_LONG).show();
                           } catch (Exception ignored) {}
-                          try {
-                              if (closedTts != null) {
-                                  try { closedTts.stop(); } catch (Exception ignored) {}
-                                  try { closedTts.shutdown(); } catch (Exception ignored) {}
-                                  closedTts = null;
-                              }
-                              /* The listener is created inside the
-                                 constructor call, so it cannot capture the
-                                 local being initialised (javac: "might not
-                                 have been initialised"); a holder carries
-                                 the instance to onInit instead. */
-                              final TextToSpeech[] holder = new TextToSpeech[1];
-                              final TextToSpeech tts = new TextToSpeech(MainActivity.this, new TextToSpeech.OnInitListener() {
-                                  @Override public void onInit(int status) {
-                                      TextToSpeech self = holder[0];
-                                      if (status == TextToSpeech.SUCCESS && self != null) {
-                                          try { self.speak(text, TextToSpeech.QUEUE_FLUSH, null, "announce"); }
-                                          catch (Exception ignored) {}
-                                      }
-                                  }
-                              });
-                              holder[0] = tts;
-                              closedTts = tts;
-                              tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                                  @Override public void onStart(String utteranceId) {}
-                                  @Override public void onDone(String utteranceId) { shutdownClosedTts(tts); }
-                                  @Override public void onError(String utteranceId) { shutdownClosedTts(tts); }
-                              });
-                              final TextToSpeech t = tts;
-                              mainHandler.postDelayed(new Runnable() {
-                                  @Override public void run() { shutdownClosedTts(t); }
-                              }, 15000);
-                          } catch (Exception ignored) {}
                       }
                   });
-              }
-
-              private void shutdownClosedTts(TextToSpeech tts) {
-                  try {
-                      if (closedTts == tts) closedTts = null;
-                      tts.stop();
-                      tts.shutdown();
-                  } catch (Exception ignored) {}
               }
 
               /* Pending-outcome delivery state (v2.0.5): a CLEAN
@@ -4007,8 +3939,6 @@ jobs:
                   if (instance == this) instance = null;
                   try { mainHandler.removeCallbacks(closedOutcomeWatchdog); } catch (Exception ignored) {}
                   try { mainHandler.removeCallbacks(outcomeWatchdog); } catch (Exception ignored) {}
-                  try { if (closedTts != null) { closedTts.stop(); closedTts.shutdown(); closedTts = null; } } catch (Exception ignored) {}
-                  try { if (crashTts != null) { crashTts.stop(); crashTts.shutdown(); crashTts = null; } } catch (Exception ignored) {}
                   try { if (webView != null) webView.destroy(); } catch (Exception ignored) {}
                   super.onDestroy();
               }
