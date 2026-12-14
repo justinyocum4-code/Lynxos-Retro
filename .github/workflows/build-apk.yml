@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.9'
+        default: '2.1.10'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '71'
+        default: '72'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Nintendo 64 now starts on the Parallel engine, which runs better on your phone; Mupen stays as the backup.'
+        default: 'A PlayStation BIOS button, a crash recorder for the main player, and Nintendo 64 screen, sound and button fixes.'
 
 jobs:
   build:
@@ -365,6 +365,7 @@ jobs:
           import android.os.storage.StorageManager;
           import android.os.storage.StorageVolume;
           import android.provider.DocumentsContract;
+          import android.provider.OpenableColumns;
           import android.system.ErrnoException;
           import android.system.Os;
           import android.system.OsConstants;
@@ -410,6 +411,10 @@ jobs:
                  a persistable read grant, so it survives restarts. */
               private static final int ROMS_FOLDER_REQUEST = 1002;
               private static final String ROMS_FOLDER_URI_KEY = "romsFolderUri";
+              /* PlayStation BIOS picker (v2.1.10): a single-file
+                 SAF pick whose file is copied into the player's
+                 system directory; see handleBiosPick. */
+              private static final int BIOS_FILE_REQUEST = 1003;
               /* Play-in-place, fd route (v2.0.1): when a folder
                  game's document has no resolvable filesystem
                  path, the player opens it through this descriptor
@@ -676,6 +681,27 @@ jobs:
                  shows and speaks again. */
               private static final String N64_CRASH_FILE = "n64-crash.txt";
               private static final String CRASH_DISMISSED_KEY = "n64CrashDismissed";
+              /* Main-player crash recorder (v2.1.10): the same
+                 native recorder, armed by NativePlayerActivity,
+                 writes filesDir/main-crash.txt when a main-player
+                 core (PlayStation above all) dies in native code.
+                 Same dismissal rule: the file is never deleted on
+                 read; a fingerprint in prefs marks it seen. */
+              private static final String MAIN_CRASH_FILE = "main-crash.txt";
+              private static final String MAIN_CRASH_DISMISSED_KEY = "mainCrashDismissed";
+              /* Frame milestones (v2.1.10): the main player
+                 persists how many frames it ran (at 1 / 10 / 60 /
+                 600) and whether a frame was ever presented, so
+                 the silent-death line can say how far the game
+                 got. Cleared by every fresh launch marker. */
+              private static final String PLAYER_FRAMES_KEY = "playerFramesRun";
+              private static final String PLAYER_FRAME_PRESENTED_KEY = "playerFramePresented";
+              /* PlayStation BIOS (v2.1.10): the name of the BIOS
+                 file Justin picked, copied into
+                 filesDir/native-system/ under that name; the
+                 player hands it to the core as pcsx_rearmed_bios.
+                 No value means no BIOS installed (HLE). */
+              private static final String PS_BIOS_NAME_KEY = "psBiosFileName";
               private static final long PLAYER_MARKER_MAX_AGE_MS = 10L * 60L * 1000L;
               /* F3 (v1.4.8): the marker carries the core too, so the
                  Last-game line can name it ("parallel" / "mupen";
@@ -692,6 +718,8 @@ jobs:
                       a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                           .putString(PLAYER_LAUNCH_KEY, system + "|" + (core == null ? "" : core) + "|" + title + "|" + System.currentTimeMillis())
                           .remove(PLAYER_BRIDGE_STEP_KEY)
+                          .remove(PLAYER_FRAMES_KEY)
+                          .remove(PLAYER_FRAME_PRESENTED_KEY)
                           .commit();
                   } catch (Exception ignored) {}
               }
@@ -716,6 +744,24 @@ jobs:
                       if (a == null) return null;
                       return a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(PLAYER_STAGE_KEY, null);
                   } catch (Exception ignored) { return null; }
+              }
+              /* Frame milestones (v2.1.10): -1 when this launch
+                 never wrote one (the key is cleared by every fresh
+                 launch marker and the player writes 0 at arm). */
+              private static long getPlayerFramesRun() {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null) return -1;
+                      if (!a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).contains(PLAYER_FRAMES_KEY)) return -1;
+                      return a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getLong(PLAYER_FRAMES_KEY, -1);
+                  } catch (Exception ignored) { return -1; }
+              }
+              private static boolean getPlayerFramePresented() {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null) return false;
+                      return a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getBoolean(PLAYER_FRAME_PRESENTED_KEY, false);
+                  } catch (Exception ignored) { return false; }
               }
               /* F4b (v1.4.7): the native side records the last
                  graphics-setup step here during retro_load_game, so a
@@ -850,6 +896,68 @@ jobs:
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(PS1_AUDIO_DIAG_KEY).apply();
                       } catch (Exception ignored) {}
+                  }
+
+                  /* Main-player crash recorder (v2.1.10): the same
+                     recorder as the N64 one, armed by the main
+                     player against filesDir/main-crash.txt. The
+                     record format is identical, so the same
+                     formatCrashSummary reads it. Same dismissal
+                     rule: the file is never deleted; dismissing
+                     records its fingerprint. */
+                  @JavascriptInterface
+                  public String getLastMainCrash() {
+                      try {
+                          File f = new File(getFilesDir(), MAIN_CRASH_FILE);
+                          if (!f.exists() || f.length() == 0) return "";
+                          String fp = f.length() + "|" + f.lastModified();
+                          String dismissed = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(MAIN_CRASH_DISMISSED_KEY, "");
+                          if (fp.equals(dismissed)) return "";
+                          return MainActivity.this.formatCrashSummary(f);
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastMainCrash() {
+                      try {
+                          File f = new File(getFilesDir(), MAIN_CRASH_FILE);
+                          if (!f.exists()) return;
+                          String fp = f.length() + "|" + f.lastModified();
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(MAIN_CRASH_DISMISSED_KEY, fp).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* PlayStation BIOS (v2.1.10): the page's BIOS
+                     button opens a single-file picker; the picked
+                     file is copied into filesDir/native-system/
+                     (the main player's system directory) by
+                     MainActivity.handleBiosPick, which reports
+                     back through window.__biosPickResult. The
+                     installed name lives in prefs; the page reads
+                     it here for its status line, and the player
+                     hands it to the core as pcsx_rearmed_bios. */
+                  @JavascriptInterface
+                  public void pickBiosFile() {
+                      mainHandler.post(new Runnable() {
+                          @Override public void run() {
+                              try {
+                                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                  intent.setType("*/*");
+                                  intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                  startActivityForResult(intent, BIOS_FILE_REQUEST);
+                              } catch (Exception e) {
+                                  evalJs("if(window.__biosPickResult)window.__biosPickResult(false,'');");
+                              }
+                          }
+                      });
+                  }
+                  @JavascriptInterface
+                  public String biosFileName() {
+                      try {
+                          String n = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(PS_BIOS_NAME_KEY, "");
+                          return n == null ? "" : n;
+                      } catch (Exception ignored) { return ""; }
                   }
 
                   /* Native PS1 player: the page streams the game file
@@ -3300,6 +3408,7 @@ jobs:
                      and startClosedOutcome skips its own voice when
                      that is set, so Justin hears one message. */
                   checkN64CrashReport();
+                  checkMainCrashReport();
                   checkSilentPlayerDeath();
               }
 
@@ -3356,11 +3465,23 @@ jobs:
                   } else {
                       reason = "It was still " + stage + ".";
                   }
-                  final String fullReason;
+                  String fullReason;
                   if (bridgeStep == null || bridgeStep.isEmpty()) {
                       fullReason = reason;
                   } else {
                       fullReason = (reason.isEmpty() ? "" : reason + " ") + "Last graphics step: " + bridgeStep + ".";
+                  }
+                  /* Frame milestones (v2.1.10): how far the main
+                     player got before it closed — the frames it
+                     ran (persisted at 1 / 10 / 60 / 600) and
+                     whether a picture ever reached the screen.
+                     The N64 player never writes these, so its
+                     deaths read exactly as before. */
+                  long framesRun = getPlayerFramesRun();
+                  if (framesRun >= 0) {
+                      String framesNote = "Frames run before it closed: " + framesRun + ".";
+                      if (getPlayerFramePresented()) framesNote += " A picture frame was shown.";
+                      fullReason = (fullReason.isEmpty() ? "" : fullReason + " ") + framesNote;
                   }
                   /* F5: leave a visible record on the library screen. */
                   storeLastPlayerClose(system, core, title, fullReason);
@@ -3399,6 +3520,54 @@ jobs:
                       speakCrashSummary(text);
                       crashReportSpoken = true;
                   } catch (Exception ignored) {}
+              }
+
+              /* Main-player crash recorder (v2.1.10): the mirror of
+                 checkN64CrashReport for filesDir/main-crash.txt,
+                 written by the same native recorder when the main
+                 player (PlayStation above all) dies in native
+                 code. Runs right after the N64 check: that check
+                 resets crashReportSpoken at its start, and when
+                 this one fires it sets the flag so the silent-
+                 death path does not speak a second, vaguer message
+                 over it. The record's "core" line names the core
+                 that was loaded, which names the system here. */
+              private void checkMainCrashReport() {
+                  try {
+                      File f = new File(getFilesDir(), MAIN_CRASH_FILE);
+                      if (!f.exists() || f.length() == 0) return;
+                      String fp = f.length() + "|" + f.lastModified();
+                      String dismissed = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(MAIN_CRASH_DISMISSED_KEY, "");
+                      if (fp.equals(dismissed)) return;
+                      String core = readCrashField(f, "core ");
+                      int sig = readCrashSignal(f);
+                      String sys = mainCrashSystemDisplay(core);
+                      String text;
+                      if (sys != null) {
+                          text = sys + " closed because of a crash in the game code, signal " + sig + ".";
+                      } else {
+                          text = "The game closed because of a crash in the game code, signal " + sig + ".";
+                      }
+                      speakCrashSummary(text);
+                      crashReportSpoken = true;
+                  } catch (Exception ignored) {}
+              }
+
+              /* The main recorder's "core" line is the core id the
+                 player armed it with (the .so name without its
+                 suffix); map it to the spoken system name. Null
+                 when the core is missing or unrecognised, so the
+                 caller falls back to the generic wording. */
+              private static String mainCrashSystemDisplay(String core) {
+                  if (core == null) return null;
+                  if (core.equals("pcsx_rearmed")) return "PlayStation";
+                  if (core.equals("fceumm")) return "Nintendo";
+                  if (core.equals("snes9x")) return "Super Nintendo";
+                  if (core.equals("gambatte")) return "Game Boy";
+                  if (core.equals("mgba")) return "Game Boy Advance";
+                  if (core.equals("genesis_plus_gx")) return "Sega";
+                  if (core.equals("stella2014")) return "Atari 2600";
+                  return null;
               }
 
               /* First "signal N" line of a crash report, or 0. */
@@ -3664,6 +3833,91 @@ jobs:
                           evalJs("if(window.__romsFolderPickResult)window.__romsFolderPickResult(false);");
                       }
                   }
+                  if (requestCode == BIOS_FILE_REQUEST) {
+                      /* PlayStation BIOS pick (v2.1.10): copy the
+                         picked file into the player's system
+                         directory; the page is told the installed
+                         name (or false when nothing was picked). */
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                          handleBiosPick(data.getData());
+                      } else {
+                          evalJs("if(window.__biosPickResult)window.__biosPickResult(false,'');");
+                      }
+                  }
+              }
+
+              /* PlayStation BIOS install (v2.1.10): copy the picked
+                 file into filesDir/native-system/ — the main
+                 player's system directory, which the core searches
+                 for the BIOS named by pcsx_rearmed_bios — under its
+                 display name, replacing any previous BIOS copy so
+                 exactly one is installed, and remember the name in
+                 prefs for the page's status line and the player.
+                 The copy runs on a background thread; the result
+                 goes to the page either way. Lives at MainActivity
+                 level because onActivityResult calls it (the
+                 bridge's own display-name helper is bridge-private,
+                 so the name is queried here directly). */
+              private void handleBiosPick(final Uri uri) {
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          String installed = "";
+                          try {
+                              String display = null;
+                              Cursor c = null;
+                              try {
+                                  c = getContentResolver().query(uri, null, null, null, null);
+                                  if (c != null && c.moveToFirst()) {
+                                      int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                      if (idx >= 0) display = c.getString(idx);
+                                  }
+                              } finally {
+                                  if (c != null) c.close();
+                              }
+                              String name = safeFileName(display);
+                              if (name.isEmpty()) throw new Exception("no file name");
+                              File dir = new File(getFilesDir(), "native-system");
+                              if (!dir.exists()) dir.mkdirs();
+                              File out = new File(dir, name);
+                              InputStream in = null;
+                              FileOutputStream fos = null;
+                              try {
+                                  in = getContentResolver().openInputStream(uri);
+                                  if (in == null) throw new Exception("could not open the picked file");
+                                  fos = new FileOutputStream(out);
+                                  byte[] buf = new byte[65536];
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                                  fos.flush();
+                              } finally {
+                                  if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+                                  if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+                              }
+                              /* Replace: remove every other file in
+                                 the directory (the previous BIOS
+                                 copy) so exactly one BIOS is
+                                 installed. The directory holds
+                                 nothing else — the core's own files
+                                 live elsewhere. */
+                              File[] others = dir.listFiles();
+                              if (others != null) {
+                                  for (File o : others) {
+                                      if (!o.getName().equals(name)) {
+                                          try { o.delete(); } catch (Exception ignored) {}
+                                      }
+                                  }
+                              }
+                              getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                                  .putString(PS_BIOS_NAME_KEY, name).commit();
+                              installed = name;
+                          } catch (Exception e) {
+                              installed = "";
+                          }
+                          final String doneName = installed;
+                          evalJs("if(window.__biosPickResult)window.__biosPickResult(" +
+                              (doneName.isEmpty() ? "false" : "true") + ",'" + escapeJs(doneName) + "');");
+                      }
+                  }).start();
               }
 
               /* Plain-file-name sanitiser (v2.0.1): basename plus
