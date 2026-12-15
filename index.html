@@ -89,7 +89,7 @@
   body.tv { background: #1A1A1E; }
   /* v2.1.19: the TV games view is one console's cards in a
      grid (the v2.1.17 all-consoles rows are gone). */
-  body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 224px); gap: 20px; justify-content: start; padding: 12px 4px; }
+  body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 192px); gap: 20px; justify-content: start; padding: 12px 4px; }
   /* v2.1.32: off-screen TV cards skip painting entirely
      (content-visibility: auto) so scrolling the grid costs
      the TV far less redraw work. The placeholder height
@@ -98,14 +98,21 @@
      border = 342px; the 'auto' keyword makes the browser
      remember each card's true height after its first render
      (two-line titles, note lines), so the placeholder only
-     ever sizes a card nobody has scrolled to yet. */
-  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 160ms ease; content-visibility: auto; contain-intrinsic-size: auto 342px; scroll-margin: 16px; }
+     ever sizes a card nobody has scrolled to yet.
+     v2.1.34: the cards are a little smaller at Justin's
+     ask — columns 224px -> 192px, the cover 210px tall ->
+     175px (the cover box inside the narrower card is
+     162px wide; 175 keeps its near-portrait shape). Same
+     arithmetic: 175 cover + 10 margin + 35 title line +
+     23 meta line + 34 tag line + 28 padding + 2 border
+     = 307px. */
+  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 160ms ease; content-visibility: auto; contain-intrinsic-size: auto 307px; scroll-margin: 16px; }
   body.tv .game-options { min-height: 56px; font-size: 21px; }
   body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.15); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
   body.tv .game-title { font-size: 24px; }
   body.tv .game-meta { font-size: 19px; }
   body.tv .game-tag { font-size: 17px; }
-  body.tv .game-cover { height: 210px; }
+  body.tv .game-cover { height: 175px; }
   body.tv .cover-letter { font-size: 72px; }
   /* TV home (v2.1.19): the library wears one of two view
      classes on TV — tv-view-home (the Systems and Settings
@@ -1403,7 +1410,13 @@
     else next = controls[idx - 1] || null;
     if (next) {
       next.focus();
-      try { next.scrollIntoView({ block: 'nearest', behavior: IS_TV ? 'smooth' : 'auto' }); } catch (e) {}
+      // v2.1.34: routed through scrollCardIntoView so the
+      // form screens get the same wave glide as the library
+      // (this walk is TV-only — it returns early unless
+      // IS_TV — and the semantics match: nearest, both
+      // axes; the dedupe cannot interfere, each press
+      // focuses a different control).
+      scrollCardIntoView(next);
     }
   }
 
@@ -1516,19 +1529,184 @@
   // builds brand-new element objects (a different identity
   // is never skipped), a genuinely new target is a different
   // element too, and after 250ms any repeat goes through.
+  // v2.1.34 (TV only): the wave glide. The browser's own
+  // 'smooth' scrollIntoView still moved in separate steps
+  // and stopped between them — Justin: the scrolling "is
+  // too stationary"; he wants it to "glide sort of like a
+  // wave". The TV path now runs its own eased animation:
+  // for every scrollable ancestor of the element (a tile
+  // row scrolls sideways, the page scrolls vertically) it
+  // works out the 'nearest' delta — no movement when the
+  // element, its scroll-margin box included, is already
+  // fully visible — then animates all of them together in
+  // one requestAnimationFrame loop on an easeInOutCubic
+  // curve: starts soft, flows, settles soft, a wave rather
+  // than a step. (easeInOutCubic over easeOutQuint: the
+  // quint curve starts at full speed, which is the abrupt
+  // start Justin is asking to lose; the cubic's soft start
+  // AND soft settle is the wave he described.) A new
+  // request mid-glide RETARGETS: the deltas are recomputed
+  // from the scroll positions as they stand at that
+  // moment, so the new glide starts from the current
+  // positions — no jump, no restart from the old start —
+  // and rapid D-pad presses read as one continuous flowing
+  // motion. A request that needs no movement cancels any
+  // glide still running, so a stale glide can never carry
+  // the newly focused element out of view. Any failure —
+  // no requestAnimationFrame, an exception — falls back
+  // to the old scrollIntoView behaviour in the catch
+  // chain below, so the scroll can never be lost entirely.
   var lastGlideEl = null;
   var lastGlideAt = 0;
+  var glideAnim = null; // non-null while a wave glide runs
+
+  // The 'nearest' delta for one axis, as a pure function
+  // of four numbers so it can be unit-tested outside the
+  // page: boxStart/boxEnd are the element's scroll-margin
+  // box, viewStart/viewEnd the scroller's visible span,
+  // all in the same coordinates. Zero when the box is
+  // fully visible; otherwise the minimal shift that
+  // brings the nearest edge in — the start edge when the
+  // box hangs off the start, the end edge when it hangs
+  // off the end (an oversized box that hangs off both
+  // aligns its start edge).
+  function glideAxisDelta(boxStart, boxEnd, viewStart, viewEnd) {
+    if (boxStart >= viewStart && boxEnd <= viewEnd) return 0;
+    if (boxStart < viewStart) return boxStart - viewStart;
+    return boxEnd - viewEnd;
+  }
+
+  function glideCancel() {
+    if (glideAnim) {
+      try { cancelAnimationFrame(glideAnim.raf); } catch (e) {}
+      glideAnim = null;
+    }
+  }
+
+  // Every scrollable ancestor of el, innermost first, the
+  // window last (marked el: null, read and written through
+  // the window). An ancestor counts per axis: overflow
+  // auto/scroll on that axis and content that overflows.
+  function glideScrollers(el) {
+    var out = [];
+    var node = el.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      var st = null;
+      try { st = window.getComputedStyle(node); } catch (e) {}
+      if (st) {
+        var sx = (st.overflowX === 'auto' || st.overflowX === 'scroll') && node.scrollWidth > node.clientWidth;
+        var sy = (st.overflowY === 'auto' || st.overflowY === 'scroll') && node.scrollHeight > node.clientHeight;
+        if (sx || sy) out.push({ el: node, x: sx, y: sy });
+      }
+      node = node.parentElement;
+    }
+    out.push({ el: null, x: true, y: true });
+    return out;
+  }
+
+  function glideRead(sc) {
+    if (!sc.el) {
+      return { x: window.pageXOffset || 0, y: window.pageYOffset || 0,
+               left: 0, top: 0, w: window.innerWidth, h: window.innerHeight };
+    }
+    var r = sc.el.getBoundingClientRect();
+    return { x: sc.el.scrollLeft, y: sc.el.scrollTop,
+             left: r.left, top: r.top, w: sc.el.clientWidth, h: sc.el.clientHeight };
+  }
+
+  function glideWrite(sc, x, y) {
+    if (!sc.el) { window.scrollTo(x, y); return; }
+    sc.el.scrollLeft = x;
+    sc.el.scrollTop = y;
+  }
+
+  // The TV scroll itself. Returns true when it handled the
+  // scroll (animated it, or there was nothing to move);
+  // false asks the caller to fall back to scrollIntoView.
+  function glideScrollIntoView(el) {
+    if (typeof window.requestAnimationFrame !== 'function') return false;
+    var cs = window.getComputedStyle(el);
+    var rect = el.getBoundingClientRect();
+    // The element's scroll-margin box: the box that must
+    // end up fully visible, margins honoured exactly as
+    // scrollIntoView honours them.
+    var box = {
+      left: rect.left - (parseFloat(cs.scrollMarginLeft) || 0),
+      right: rect.right + (parseFloat(cs.scrollMarginRight) || 0),
+      top: rect.top - (parseFloat(cs.scrollMarginTop) || 0),
+      bottom: rect.bottom + (parseFloat(cs.scrollMarginBottom) || 0)
+    };
+    var scrollers = glideScrollers(el);
+    var jobs = [];
+    var maxDist = 0;
+    for (var i = 0; i < scrollers.length; i++) {
+      var sc = scrollers[i];
+      var cur = glideRead(sc);
+      var dx = 0, dy = 0;
+      if (sc.x) dx = glideAxisDelta(box.left, box.right, cur.left, cur.left + cur.w);
+      if (sc.y) dy = glideAxisDelta(box.top, box.bottom, cur.top, cur.top + cur.h);
+      if (dx || dy) {
+        jobs.push({ sc: sc, fromX: cur.x, fromY: cur.y, toX: cur.x + dx, toY: cur.y + dy });
+        if (Math.abs(dx) > maxDist) maxDist = Math.abs(dx);
+        if (Math.abs(dy) > maxDist) maxDist = Math.abs(dy);
+        // Scrolling this scroller moves the element by
+        // the same amount the other way; carry that into
+        // the outer scrollers' sums so nested scrollers
+        // on the same axis stay exact.
+        box.left -= dx; box.right -= dx;
+        box.top -= dy; box.bottom -= dy;
+      }
+    }
+    // The retarget rule: whatever glide was running is
+    // over. The jobs above were computed from the scroll
+    // positions as they stand right now, mid-glide
+    // included, so the new glide flows on from here.
+    glideCancel();
+    if (!jobs.length) return true; // already fully visible
+    // Duration grows with the distance, clamped: a single
+    // step is a gentle ~290ms, a full-row sweep the full
+    // 450ms, never a snap, never a crawl.
+    var duration = Math.min(450, Math.max(180, 180 + maxDist * 0.45));
+    var anim = { raf: 0 };
+    glideAnim = anim;
+    var startAt = null;
+    var step = function (now) {
+      if (glideAnim !== anim) return; // superseded or cancelled
+      if (!document.contains(el)) { glideAnim = null; return; }
+      if (startAt === null) startAt = now;
+      var p = (now - startAt) / duration;
+      var j;
+      if (p >= 1) {
+        for (j = 0; j < jobs.length; j++) glideWrite(jobs[j].sc, jobs[j].toX, jobs[j].toY);
+        glideAnim = null;
+        return;
+      }
+      var e = p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2; // easeInOutCubic
+      for (j = 0; j < jobs.length; j++) {
+        glideWrite(jobs[j].sc,
+          jobs[j].fromX + (jobs[j].toX - jobs[j].fromX) * e,
+          jobs[j].fromY + (jobs[j].toY - jobs[j].fromY) * e);
+      }
+      anim.raf = requestAnimationFrame(step);
+    };
+    anim.raf = requestAnimationFrame(step);
+    return true;
+  }
+
   function scrollCardIntoView(el) {
     // v2.1.32: on TV the scroll glides (behavior 'smooth') so
     // focus moves read as motion instead of jump cuts; on
     // handheld the options are exactly what they have always
-    // been (instant scroll).
+    // been (instant scroll). v2.1.34: the TV glide is the
+    // page's own wave animation above; the 'smooth'
+    // scrollIntoView survives only as its fallback.
     try {
       if (IS_TV) {
         var now = Date.now();
         if (el === lastGlideEl && now - lastGlideAt < 250) return;
         lastGlideEl = el;
         lastGlideAt = now;
+        if (glideScrollIntoView(el)) return;
         el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
       }
       else el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -2332,7 +2510,80 @@
 
   // ---------- Player ----------
 
+  // ---------- TV return view (v2.1.34) ----------
+  // On TV, every game exit ends in a page reload — the
+  // native side reloads the WebView when the app resumes
+  // (the v2.1.31 black-screen cure), and the web player's
+  // own exit (window.__exitPlayer) calls location.reload()
+  // — and a fresh page starts at the TV home, so Justin
+  // had to re-enter the console after every game. playGame
+  // now leaves a return record naming the console and the
+  // game, and init picks it up: the page re-enters that
+  // console's games view and lands focus on the game that
+  // was playing. The record lives in sessionStorage on
+  // purpose: it survives a reload inside the same app
+  // session — exactly the span it is needed for — and
+  // dies with the session, so it can never resurrect on a
+  // later cold start the way a localStorage record could;
+  // no staleness guard is needed. It is consumed the
+  // moment init reads it (one-shot), and every new launch
+  // overwrites it, so a launch that fails in-page, where
+  // no reload follows, leaves a record only for the rest
+  // of this session, and the next launch replaces it.
+  var TV_RETURN_KEY = 'lynxosRetroTvReturn';
+  function noteTvGameLaunch(game) {
+    if (!IS_TV) return;
+    try {
+      sessionStorage.setItem(TV_RETURN_KEY, JSON.stringify({ system: game.system, gameId: game.id }));
+    } catch (e) {}
+  }
+  function takeTvReturnRecord() {
+    var raw = null;
+    try { raw = sessionStorage.getItem(TV_RETURN_KEY); } catch (e) {}
+    if (!raw) return null;
+    try { sessionStorage.removeItem(TV_RETURN_KEY); } catch (e) {}
+    var rec = null;
+    try { rec = JSON.parse(raw); } catch (e) {}
+    if (!rec || !rec.system || rec.system === 'all') return null;
+    return rec;
+  }
+  // Runs once from init, after the library's first render.
+  // Enters the recorded console exactly as tapping its
+  // Systems tile does — selectTab is the tile's own click
+  // path, view class, header and grid included — then
+  // lands focus on the launched game's card, falling back
+  // to the first card when that game is gone. A console
+  // that no longer exists, or has no games left, leaves
+  // the home screen exactly as a cold start would. TV
+  // only, and a cold start with no record changes nothing
+  // at all.
+  function restoreTvReturnView() {
+    if (!IS_TV) return;
+    var rec = takeTvReturnRecord();
+    if (!rec) return;
+    var has = allGames().some(function (g) {
+      return g.system === rec.system && REMOVED_SYSTEMS.indexOf(g.system) === -1;
+    });
+    if (!has) return;
+    selectTab(rec.system);
+    var cards = document.querySelectorAll('.game-card');
+    var target = null;
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].__game && cards[i].__game.id === rec.gameId) { target = cards[i]; break; }
+    }
+    if (!target) target = cards[0] || null;
+    if (target) { target.focus(); scrollCardIntoView(target); }
+  }
+
   function playGame(game) {
+    // v2.1.34 (TV only): leave the return record before
+    // anything else, so every launch path below — folder
+    // games in place, the extract-once cache, the export
+    // path, both native players and the web player — is
+    // covered by this one line. playGame is the only way
+    // a game starts: the library card's click is its only
+    // caller.
+    noteTvGameLaunch(game);
     // A new launch clears the last outcome line, so a stale
     // "Could not start" never survives a later good play (v1.6.1).
     var outcomeLine = $('playerOutcomeLine');
@@ -3735,6 +3986,14 @@
     });
     buildTabs();
     renderList();
+    // v2.1.34 (TV only): if this page load is the reload
+    // that follows a game, land back in that game's
+    // console instead of the home screen. Runs after the
+    // first render, before the quiet folder rescan; the
+    // rescan's own re-render keeps focus on the same card
+    // through the normal restore path. No record, no
+    // change — a cold start is exactly as before.
+    restoreTvReturnView();
     refreshLastPlayerClose();
     refreshLastN64Crash();
     refreshLastMainCrash();
