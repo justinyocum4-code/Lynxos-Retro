@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.32'
+        default: '2.1.33'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '94'
+        default: '95'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'TV scrolling is smoother: the library glides as you move, and the focus effect is lighter on the TV.'
+        default: 'More TV polish: the home screen fits on one screen, focused icons grow bigger, and scrolling glides in one clean motion.'
 
 jobs:
   build:
