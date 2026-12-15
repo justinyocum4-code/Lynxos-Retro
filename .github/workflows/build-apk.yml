@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.20'
+        default: '2.1.21'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '82'
+        default: '83'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'TV polish: the home fits the screen and works smoothly with TalkBack, games fill the TV screen, all spoken announcements are removed, and Nintendo 64 gains a sound report.'
+        default: 'Nintendo 64 sound reaches the TV: game audio is converted to the TV''s standard rate.'
 
 jobs:
   build:
