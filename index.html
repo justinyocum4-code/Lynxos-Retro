@@ -64,17 +64,13 @@
   .game-cover img { display: block; width: 100%; height: 100%; object-fit: contain; }
   .cover-letter { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; font-size: 64px; font-weight: bold; color: #F5C518; }
   .actions { margin: 20px 0; }
-  /* TV side menu (v1.4.14, Fix 5): the Menu button is hidden on
-     the tablet, where the Console button and its menu (v2.1.7)
-     do this job. On TV the panel replaces the console list and
-     the Add / folder row. */
-  #tvMenuBtn { display: none; }
-  #tvMenuPanel { position: fixed; left: 0; top: 0; bottom: 0; width: min(620px, 88vw); background: #1A1A1E; border-right: 2px solid #3A3A41; z-index: 60; overflow-y: auto; padding: 28px; }
-  #tvMenuPanel h2 { margin-top: 0; }
-  #tvMenuList { list-style: none; margin: 0 0 16px 0; padding: 0; }
-  #tvMenuList li { margin: 0 0 8px 0; }
-  #tvMenuList button { display: block; width: 100%; text-align: left; margin: 0; }
-  #tvMenuList button[aria-current="true"] { background: #26262B; color: #F2F2F2; border: 2px solid #F5C518; font-weight: bold; }
+  /* TV home (v2.1.19): the Lemuroid-shaped TV front door — a
+     Systems row of console tiles and a Settings row of action
+     tiles, with a per-console games view behind each tile. The
+     old TV side menu (v1.4.14) is retired; the home markup is
+     TV-only, so it stays hidden in every other layout and the
+     detailed styling lives in the body.tv block below. */
+  #tvHome, #tvGamesHead { display: none; }
   label { display: block; font-size: 19px; font-weight: bold; margin: 16px 0 6px 0; }
   input[type="text"], input[type="email"], input[type="password"], input[type="url"], select { width: 100%; max-width: 560px; font-size: 19px; padding: 12px; border-radius: 10px; border: 1px solid #3A3A41; background: #26262B; color: #F2F2F2; }
   input[type="file"] { font-size: 18px; color: #F2F2F2; }
@@ -90,7 +86,9 @@
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
   body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport { font-size: 22px; }
   body.tv { background: #1A1A1E; }
-  body.tv #gameList { display: block; }
+  /* v2.1.19: the TV games view is one console's cards in a
+     grid (the v2.1.17 all-consoles rows are gone). */
+  body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 232px); gap: 20px; justify-content: start; }
   body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 120ms ease; }
   body.tv .game-options { min-height: 56px; font-size: 21px; }
   body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
@@ -99,15 +97,28 @@
   body.tv .game-tag { font-size: 17px; }
   body.tv .game-cover { height: 210px; }
   body.tv .cover-letter { font-size: 72px; }
-  /* TV library rows (v2.1.17): the Lemuroid shape — one row
-     per console, a header over a sideways-scrolling strip of
-     cover cards, instead of the phone grid stretched wide.
-     The strip's padding leaves room for the focused card's
-     scale-up and outline so they are not clipped. */
-  body.tv .tv-row { margin: 0 0 36px 0; }
-  body.tv .tv-row-title { font-size: 30px; color: #F2F2F2; margin: 0 0 10px 0; }
-  body.tv .tv-row-strip { list-style: none; margin: 0; padding: 14px 8px; display: flex; flex-direction: row; gap: 20px; overflow-x: auto; }
-  body.tv #gameList li.tv-row-cell { flex: 0 0 auto; width: 232px; }
+  /* TV home (v2.1.19): the library wears one of two view
+     classes on TV — tv-view-home (the Systems and Settings
+     tile rows) or tv-view-games (one console's cover grid
+     under its header). The total-count line is retired on TV:
+     every tile and header carries its own count. The rows'
+     padding leaves room for the focused tile's scale-up and
+     glow so they are not clipped. */
+  body.tv #tvHome { display: block; }
+  body.tv #tvGamesHead { display: block; font-size: 38px; margin: 10px 0 16px 0; }
+  body.tv #libraryScreen.tv-view-home #gameList,
+  body.tv #libraryScreen.tv-view-home #tvGamesHead,
+  body.tv #libraryScreen.tv-view-home #emptyState { display: none; }
+  body.tv #libraryScreen.tv-view-games #tvHome { display: none; }
+  body.tv #gameCount { display: none; }
+  body.tv .tv-home-heading { font-size: 30px; margin: 24px 0 4px 0; }
+  body.tv #tvSystemRow, body.tv #tvSettingsRow { list-style: none; margin: 0; padding: 16px 8px; display: flex; flex-direction: row; gap: 22px; overflow-x: auto; }
+  body.tv .tv-tile-cell { flex: 0 0 auto; width: 204px; }
+  body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 148px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 120ms ease; }
+  body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 0 34px rgba(245, 197, 24, 0.55), 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
+  body.tv .tv-tile-glyph svg { display: block; width: 124px; height: 87px; }
+  body.tv .tv-tile-name { font-size: 24px; font-weight: bold; color: #F2F2F2; margin: 10px 0 2px 0; }
+  body.tv .tv-tile-count { font-size: 19px; color: #B8B8BE; margin: 0; }
   /* The remote button-code test line never shows on TV. */
   body.tv #keyTest { display: none; }
   body.tv #tvReportsScreen { max-width: 1200px; }
@@ -119,10 +130,8 @@
   body.tv #libraryScreen:not([hidden]) { display: flex; flex-direction: column; }
   body.tv #libraryScreen .actions { order: -1; }
   body.tv .tv-only { display: block; }
-  /* TV side menu: the Menu button sits top-left; the console
-     button and the library action rows are hidden — they live
-     in the panel. */
-  body.tv #tvMenuBtn { display: block; align-self: flex-start; }
+  /* On TV the console button and the library action rows are
+     hidden — the home screen's tiles (v2.1.19) do their job. */
   body.tv #consoleMenuBtn { display: none; }
   body.tv #libraryScreen .actions { display: none; }
   /* Full-screen player on TV: the game fills the whole TV. */
@@ -142,7 +151,6 @@
 
   <!-- Library -->
   <main id="libraryScreen" aria-label="Game library">
-    <button type="button" id="tvMenuBtn">Menu</button>
     <button type="button" id="consoleMenuBtn" aria-label="Choose console" aria-haspopup="true" aria-expanded="false">Console: All</button>
     <p id="gameCount" role="status"></p>
     <p id="playerOutcomeLine" role="status" hidden></p>
@@ -167,6 +175,23 @@
       <p id="n64ScreenReport" role="status"></p>
       <button type="button" id="dismissN64ScreenBtn">Dismiss</button>
     </div>
+    <!-- TV home (v2.1.19): on TV the library opens here — a
+         Systems row with one tile per console that has games,
+         then a Settings row of action tiles, Lemuroid-style.
+         The tiles are built by buildTvHome on every render, so
+         a console gains or loses its tile as its games come
+         and go. Hidden in every non-TV layout, and hidden on
+         TV while a console's games view is open. -->
+    <div id="tvHome">
+      <h2 class="tv-home-heading">Systems</h2>
+      <ul id="tvSystemRow" role="list"></ul>
+      <p id="tvHomeEmpty" class="note" hidden>No consoles yet — pick your ROMs folder in the Settings row and your games will appear here.</p>
+      <h2 class="tv-home-heading">Settings</h2>
+      <ul id="tvSettingsRow" role="list"></ul>
+    </div>
+    <!-- TV games view header (v2.1.19): the open console's
+         name and game count, over its cover grid. -->
+    <h2 id="tvGamesHead"></h2>
     <ul id="gameList" role="list"></ul>
     <p id="emptyState" class="note" hidden></p>
     <div class="actions">
@@ -195,19 +220,11 @@
     </div>
   </section>
 
-  <!-- TV side menu (v1.4.14, Fix 5): the system tabs and the Add /
-       folder buttons, as a dialog. TV only — the Menu
-       button that opens it is hidden on the tablet. -->
-  <div id="tvMenuPanel" role="dialog" aria-modal="true" aria-label="Menu" hidden>
-    <h2>Menu</h2>
-    <ul role="list" id="tvMenuList"></ul>
-    <button type="button" id="tvMenuCloseBtn">Close menu</button>
-  </div>
-
   <!-- Console menu (v2.1.7): on the tablet the old tab row is
        gone — this panel, opened from the Console button at the
        top-left of the library, lists the consoles instead.
-       Handheld only; the TV keeps its side menu above. -->
+       Handheld only; the TV home above replaced the old TV
+       side menu in v2.1.19. -->
   <div id="consoleMenuPanel" role="dialog" aria-modal="true" aria-label="Choose console" hidden>
     <h2>Choose console</h2>
     <ul role="list" id="consoleMenuList"></ul>
@@ -467,11 +484,12 @@
   // ---------- D-pad grid navigation (library) ----------
 
   // v2.1.7: the tab row is gone; "the selected tab" is now the
-  // menu button — the TV's Menu button on TV, the Console
-  // button on the tablet. The name stays so the D-pad
-  // navigation that calls it did not have to change shape.
+  // menu button — the Console button on the tablet. The name
+  // stays so the D-pad navigation that calls it did not have
+  // to change shape. v2.1.19: on TV the side menu is retired,
+  // so the fallback lands on the TV home's first tile instead.
   function focusSelectedTab() {
-    if (IS_TV) { focusTvMenuBtn(); return; }
+    if (IS_TV) { var t = tvHomeDefaultTarget(); if (t) t.focus(); return; }
     var btn = $('consoleMenuBtn');
     if (btn) btn.focus();
   }
@@ -488,13 +506,17 @@
     if (b) b.focus();
   }
 
-  function nearestCard(fromEl, dir) {
+  // The geometry walk shared by the game grid and (v2.1.19)
+  // the TV home's tile rows: the nearest candidate in the
+  // arrow's direction, straight-line distance counted once and
+  // sideways drift counted three times, so focus mostly stays
+  // in its row or column.
+  function nearestOf(fromEl, dir, candidates) {
     var from = fromEl.getBoundingClientRect();
     var fx = from.left + from.width / 2, fy = from.top + from.height / 2;
     var best = null, bestScore = Infinity;
-    var cards = document.querySelectorAll('.game-card');
-    for (var i = 0; i < cards.length; i++) {
-      var c = cards[i];
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
       if (c === fromEl) continue;
       var r = c.getBoundingClientRect();
       var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
@@ -509,6 +531,10 @@
       if (score < bestScore) { bestScore = score; best = c; }
     }
     return best;
+  }
+
+  function nearestCard(fromEl, dir) {
+    return nearestOf(fromEl, dir, document.querySelectorAll('.game-card'));
   }
 
   function libraryGridNav(ev) {
@@ -530,12 +556,14 @@
       var a = ae.closest('.actions');
       inActions = !!a && $('libraryScreen').contains(a);
     }
-    if (IS_TV && ae.id === 'tvMenuBtn') {
-      // v2.1.17: the TV Menu button joins the walk — Down from
-      // it lands on the first game card. (Up from a top-row
-      // card already comes back here, in the card branch
-      // below.)
-      if (dir === 'down') { ev.preventDefault(); focusFirstCard(); }
+    if (IS_TV && ae.classList && (ae.classList.contains('tv-sys-tile') || ae.classList.contains('tv-set-tile'))) {
+      // v2.1.19: the TV home walk — Left and Right move along
+      // a tile row, Down moves from the Systems row to the
+      // Settings row, Up moves back, all by the same geometry
+      // the game grid uses, over both rows' tiles together.
+      var tiles = document.querySelectorAll('#tvHome .tv-sys-tile, #tvHome .tv-set-tile');
+      var nt = nearestOf(ae, dir, tiles);
+      if (nt) { ev.preventDefault(); nt.focus(); }
       return;
     }
     if (isCard) {
@@ -557,9 +585,10 @@
       } else if (dir === 'up') {
         var up = nearestCard(ae, 'up');
         ev.preventDefault();
-        // On TV the tabs are in the side panel, so Up from the top
-        // row reaches the Menu button instead of a hidden tab.
-        if (up) up.focus(); else if (IS_TV) focusTvMenuBtn(); else focusSelectedTab();
+        // On TV, Up from the top row of a console's games goes
+        // back home to that console's tile (v2.1.19; it reached
+        // the side menu's button before that).
+        if (up) up.focus(); else if (IS_TV) goTvHome(currentTab); else focusSelectedTab();
       } else if (dir === 'down') {
         var down = nearestCard(ae, 'down');
         if (down) { ev.preventDefault(); down.focus(); }
@@ -598,6 +627,10 @@
       refreshLastMainCrash();
       refreshPs1AudioDiag();
       refreshN64ScreenReport();
+      // v2.1.19 (TV only): coming back to the library from
+      // another screen must not strand focus on that screen's
+      // controls — land it on the library's own.
+      if (IS_TV) ensureTvLibraryFocus();
     }
   }
 
@@ -799,15 +832,16 @@
 
   // v2.1.7: buildTabs keeps its name and its callers (init,
   // selectTab) but no longer builds a tab row — it refreshes
-  // the Console button's label, the console menu's list, the
-  // TV side menu, and the Add/Edit system selects. The
-  // filtering state (currentTab / filteredGames) is exactly
-  // what the tabs used; only the chooser's shape changed.
+  // the Console button's label, the console menu's list, and
+  // the Add/Edit system selects. The filtering state
+  // (currentTab / filteredGames) is exactly what the tabs
+  // used; only the chooser's shape changed. (Until v2.1.19 it
+  // also rebuilt the TV side menu; the TV home's tiles are
+  // renderList's job now.)
   function buildTabs() {
     var cbtn = $('consoleMenuBtn');
     if (cbtn) cbtn.textContent = 'Console: ' + systemLabel(currentTab);
     buildConsoleMenu();
-    buildTvMenu();
     var sel = $('addSystem');
     sel.innerHTML = '';
     SYSTEMS.filter(function (s) { return s.id !== 'all'; }).forEach(function (sys) {
@@ -834,99 +868,179 @@
     announce(systemLabel(id) + ' games. ' + count + (count === 1 ? ' game.' : ' games.'));
   }
 
-  // ---------- TV side menu (v1.4.14, Fix 5) ----------
+  // ---------- TV home (v2.1.19) ----------
 
-  // On TV the library's navigation — the system tabs across the top
-  // plus Add a game and the ROMs folder actions — lives in a side
-  // panel opened from a Menu button, following the Lynxos Store's TV
-  // side-menu pattern: a real visible Menu button top-left, the menu
-  // as a proper dialog TalkBack can reach (role="dialog",
-  // aria-modal, inert background while open, open/close announced
-  // via the live region), list semantics, scroll-into-view on focus,
-  // and no focus yanks (focus only moves on the user's own open or
-  // close action, never on a background update). The tablet keeps
-  // the top tabs exactly as they are.
-  function tvMenuOpen() {
-    return !$('tvMenuPanel').hidden;
+  // The TV front door, modeled on Lemuroid's TV home from
+  // Justin's photos: a Systems row with one tile per console
+  // that HAS games — a console with no games gets no tile,
+  // which is what keeps the screen uncluttered — and a
+  // Settings row of plain action tiles underneath. Lemuroid's
+  // bright color squares are NOT copied: Justin asked for
+  // Retro's charcoal tiles and gold focus, and for the games
+  // to keep their real cover art inside each console. Picking
+  // a console opens its games view — currentTab names the
+  // console, the same state the handheld chooser uses — and
+  // the home is currentTab 'all'. The side menu this replaces
+  // (v1.4.14–v2.1.18) is retired outright: its five actions
+  // are the Settings row's tiles, calling the same functions
+  // the menu called.
+
+  // Controller glyphs: simple white line shapes, one per
+  // console, drawn on the tile. Decorative only — the tile's
+  // aria-label names the console and its game count.
+  function tvGlyph(inner) {
+    return '<svg viewBox="0 0 120 84" fill="none" stroke="#F2F2F2" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
   }
-  function buildTvMenu() {
-    if (!IS_TV) return;
-    var list = $('tvMenuList');
-    list.innerHTML = '';
-    SYSTEMS.forEach(function (sys) {
-      var li = document.createElement('li');
-      li.setAttribute('role', 'listitem');
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = sys.label;
-      if (sys.id === currentTab) b.setAttribute('aria-current', 'true');
-      b.addEventListener('click', function () {
-        closeTvMenu(false, true);
-        selectTab(sys.id);
-      });
-      b.addEventListener('focus', function () {
-        try { b.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      });
-      li.appendChild(b);
-      list.appendChild(li);
-    });
+  var TV_SYSTEM_GLYPHS = {
+    nes: '<rect x="10" y="24" width="100" height="38" rx="6"/><path d="M36 34v18M27 43h18"/><circle cx="82" cy="47" r="5"/><circle cx="98" cy="47" r="5"/><path d="M56 52h10"/>',
+    snes: '<rect x="8" y="24" width="104" height="38" rx="17"/><path d="M34 34v18M25 43h18"/><circle cx="88" cy="35" r="4"/><circle cx="99" cy="43" r="4"/><circle cx="88" cy="51" r="4"/><circle cx="77" cy="43" r="4"/>',
+    gb: '<rect x="38" y="6" width="44" height="72" rx="7"/><rect x="47" y="15" width="26" height="21"/><path d="M53 50v14M46 57h14"/><circle cx="71" cy="52" r="4"/><circle cx="71" cy="63" r="4"/>',
+    gbc: '<rect x="38" y="6" width="44" height="72" rx="7"/><rect x="47" y="15" width="26" height="21"/><path d="M53 50v14M46 57h14"/><circle cx="71" cy="52" r="4"/><circle cx="71" cy="63" r="4"/><circle cx="60" cy="73" r="2" fill="#F2F2F2" stroke="none"/>',
+    gba: '<rect x="6" y="25" width="108" height="36" rx="16"/><rect x="47" y="33" width="26" height="20"/><path d="M26 36v14M19 43h14"/><circle cx="93" cy="38" r="4"/><circle cx="101" cy="48" r="4"/>',
+    segaMD: '<circle cx="60" cy="43" r="31"/><path d="M38 35v16M30 43h16"/><circle cx="80" cy="36" r="4"/><circle cx="90" cy="43" r="4"/><circle cx="80" cy="50" r="4"/>',
+    segaMS: '<rect x="12" y="25" width="96" height="36" rx="5"/><path d="M36 35v16M28 43h16"/><rect x="72" y="36" width="11" height="11"/><rect x="90" y="36" width="11" height="11"/>',
+    segaGG: '<rect x="4" y="21" width="112" height="44" rx="20"/><rect x="45" y="31" width="30" height="24"/><path d="M24 36v14M17 43h14"/><circle cx="97" cy="38" r="4"/><circle cx="104" cy="49" r="4"/>',
+    atari2600: '<path d="M28 64h64l7 13H21z"/><path d="M60 64V38"/><circle cx="60" cy="31" r="7"/><circle cx="85" cy="69" r="3" fill="#F2F2F2" stroke="none"/>',
+    nds: '<rect x="34" y="7" width="52" height="29" rx="4"/><rect x="34" y="48" width="52" height="29" rx="4"/><path d="M34 42h52"/><rect x="48" y="14" width="24" height="15"/><path d="M44 60v10M39 65h10"/><circle cx="76" cy="62" r="3"/>',
+    psx: '<path d="M20 25h80v13l-9 25c-1 4-7 5-9 1l-7-17H45l-7 17c-2 4-8 3-9-1l-9-25z"/><path d="M36 32v12M30 38h12"/><circle cx="86" cy="33" r="4"/><circle cx="95" cy="40" r="4"/><circle cx="77" cy="40" r="4"/><circle cx="86" cy="47" r="4"/>',
+    n64: '<path d="M16 24h88v14c0 7-5 11-11 15l-5 16c-1 4-7 4-9 0l-6-14c-2-5-9-5-11 0l-6 14c-2 4-8 4-9 0l-5-16c-6-4-11-8-11-15z"/><circle cx="60" cy="33" r="6"/><circle cx="88" cy="30" r="3"/><circle cx="97" cy="36" r="3"/><path d="M30 30v10M25 35h10"/>'
+  };
+  var TV_SETTING_GLYPHS = {
+    rescan: '<path d="M90 28a27 27 0 1 0 6 17"/><path d="M97 12v17H80"/>',
+    folder: '<path d="M14 24h33l9 11h50v37H14z"/><path d="M14 40h92"/>',
+    add: '<circle cx="60" cy="43" r="30"/><path d="M60 28v30M45 43h30"/>',
+    bios: '<circle cx="60" cy="43" r="30"/><circle cx="60" cy="43" r="8"/><path d="M42 22a26 26 0 0 1 12-8"/>',
+    reports: '<path d="M38 24h54M38 43h54M38 62h54"/><circle cx="24" cy="24" r="3" fill="#F2F2F2" stroke="none"/><circle cx="24" cy="43" r="3" fill="#F2F2F2" stroke="none"/><circle cx="24" cy="62" r="3" fill="#F2F2F2" stroke="none"/>'
+  };
+
+  function tvTileButton(cls, glyphInner, label) {
+    var b = document.createElement('button');
+    b.type = 'button';
+    b.className = cls;
+    b.setAttribute('aria-label', label);
+    var g = document.createElement('span');
+    g.className = 'tv-tile-glyph';
+    g.setAttribute('aria-hidden', 'true');
+    g.innerHTML = tvGlyph(glyphInner);
+    b.appendChild(g);
+    b.addEventListener('focus', function () { scrollCardIntoView(b); });
+    return b;
+  }
+
+  // The Settings row: the retired side menu's five actions as
+  // plain tiles, each running the same function the menu ran.
+  function buildTvSettingsTiles() {
+    var row = $('tvSettingsRow');
+    if (!row) return;
+    row.innerHTML = '';
     [
-      { label: 'Add a game', run: goAddGame },
-      { label: 'Pick ROMs folder', run: pickRomsFolder },
-      { label: 'Rescan folder', run: function () { scanRomsFolder(true); } },
-      { label: 'PlayStation BIOS', run: pickBiosFile },
-      { label: 'Reports', run: openTvReports }
+      { id: 'tvSetRescan', label: 'Rescan', glyph: TV_SETTING_GLYPHS.rescan, run: function () { scanRomsFolder(true); } },
+      { id: 'tvSetFolder', label: 'ROMs folder', glyph: TV_SETTING_GLYPHS.folder, run: pickRomsFolder },
+      { id: 'tvSetAdd', label: 'Add a game', glyph: TV_SETTING_GLYPHS.add, run: goAddGame },
+      { id: 'tvSetBios', label: 'PlayStation BIOS', glyph: TV_SETTING_GLYPHS.bios, run: pickBiosFile },
+      { id: 'tvSetReports', label: 'Reports', glyph: TV_SETTING_GLYPHS.reports, run: openTvReports }
     ].forEach(function (item) {
       var li = document.createElement('li');
       li.setAttribute('role', 'listitem');
-      var b = document.createElement('button');
-      b.type = 'button';
-      b.textContent = item.label;
-      b.addEventListener('click', function () {
-        closeTvMenu(false, true);
-        item.run();
-      });
-      b.addEventListener('focus', function () {
-        try { b.scrollIntoView({ block: 'nearest' }); } catch (e) {}
-      });
+      li.className = 'tv-tile-cell';
+      var b = tvTileButton('tv-set-tile', item.glyph, item.label);
+      b.id = item.id;
+      b.setAttribute('data-tile', item.id);
+      b.addEventListener('click', function () { item.run(); });
+      var name = document.createElement('p');
+      name.className = 'tv-tile-name';
+      name.textContent = item.label;
       li.appendChild(b);
-      list.appendChild(li);
+      li.appendChild(name);
+      row.appendChild(li);
     });
   }
-  function openTvMenu() {
-    if (!IS_TV || tvMenuOpen()) return;
-    buildTvMenu();
-    var panel = $('tvMenuPanel');
-    panel.hidden = false;
-    var lib = $('libraryScreen');
-    try { lib.inert = true; } catch (e) {}
-    lib.setAttribute('aria-hidden', 'true');
-    announce('Menu open.');
-    var first = panel.querySelector('#tvMenuList button');
-    if (first) first.focus();
+
+  // Rebuilt from the library on every render: one Systems
+  // tile per console that has at least one game, in the app's
+  // system order, its name and game count under the tile.
+  // (filteredGames already leaves the removed systems out,
+  // so they can never be counted here.)
+  function buildTvHome(games) {
+    var sysRow = $('tvSystemRow');
+    if (!sysRow) return;
+    sysRow.innerHTML = '';
+    var counts = {};
+    games.forEach(function (g) { counts[g.system] = (counts[g.system] || 0) + 1; });
+    var any = false;
+    SYSTEMS.forEach(function (sys) {
+      if (sys.id === 'all' || !counts[sys.id]) return;
+      any = true;
+      var countText = counts[sys.id] + (counts[sys.id] === 1 ? ' game' : ' games');
+      var li = document.createElement('li');
+      li.setAttribute('role', 'listitem');
+      li.className = 'tv-tile-cell';
+      var b = tvTileButton('tv-sys-tile', TV_SYSTEM_GLYPHS[sys.id] || '', sys.label + ', ' + countText);
+      b.setAttribute('data-system', sys.id);
+      b.addEventListener('click', function () { selectTab(sys.id); });
+      var name = document.createElement('p');
+      name.className = 'tv-tile-name';
+      name.textContent = sys.label;
+      var count = document.createElement('p');
+      count.className = 'tv-tile-count';
+      count.textContent = countText;
+      li.appendChild(b);
+      li.appendChild(name);
+      li.appendChild(count);
+      sysRow.appendChild(li);
+    });
+    $('tvHomeEmpty').hidden = any;
+    buildTvSettingsTiles();
   }
-  function closeTvMenu(returnFocus, silent) {
-    if (!tvMenuOpen()) return;
-    $('tvMenuPanel').hidden = true;
-    var lib = $('libraryScreen');
-    try { lib.inert = false; } catch (e) {}
-    lib.removeAttribute('aria-hidden');
-    // Picking an item closes silently so the destination's own
-    // announcement (the system and game count) is
-    // what Justin hears, not "Menu closed" over it.
-    if (!silent) announce('Menu closed.');
-    if (returnFocus) focusTvMenuBtn();
+
+  // Where focus lands on the TV home when nothing more
+  // specific is asked: the first console tile — or, with an
+  // empty library, the ROMs folder tile, so setting the
+  // folder up is the first thing reachable.
+  function tvHomeDefaultTarget() {
+    var first = document.querySelector('.tv-sys-tile');
+    if (first) return first;
+    return document.querySelector('.tv-set-tile[data-tile="tvSetFolder"]') || document.querySelector('.tv-set-tile');
   }
-  function focusTvMenuBtn() {
-    var btn = $('tvMenuBtn');
-    if (btn) btn.focus();
+
+  // Set by goTvHome: the console whose tile takes focus when
+  // the home next renders, so coming back from a console's
+  // games lands on that console's tile, not the row's start.
+  var tvHomeFocusSystem = null;
+
+  // Back to the TV home — from a console's games, the reports
+  // view, or the Add / Edit screens. The home state is
+  // currentTab 'all'; then a rebuild (which restores focus
+  // when it can), then the library screen itself, whose own
+  // return path (ensureTvLibraryFocus) lands whatever focus
+  // the rebuild could not.
+  function goTvHome(sysId) {
+    if (!IS_TV) { showScreen('library'); return; }
+    if (sysId) tvHomeFocusSystem = sysId;
+    currentTab = 'all';
+    buildTabs();
+    renderList();
+    showScreen('library');
+  }
+
+  // TV only: when the library screen is (back) on show, focus
+  // must be resting on one of its own visible controls. If it
+  // is stranded on another screen's control or lost entirely,
+  // restore it; focus already resting in the library is left
+  // exactly where it is.
+  function ensureTvLibraryFocus() {
+    if (!IS_TV) return;
+    var ae = document.activeElement;
+    if (ae && ae !== document.body && document.contains(ae) &&
+        $('libraryScreen').contains(ae) && ae.getClientRects().length) return;
+    restoreTvLibraryFocus(null, true);
   }
 
   // ---------- TV reports view + form navigation (v2.1.17) ----------
 
   // On TV the report blocks and the scan-notes line move out
   // of the library into their own screen, reached from the
-  // menu's Reports entry. The blocks keep their element IDs,
+  // home's Reports settings tile. The blocks keep their element IDs,
   // so the refresh and clear functions that fill and dismiss
   // them work exactly as before; only their home in the
   // document changes, and only on TV.
@@ -954,8 +1068,10 @@
   }
 
   function closeTvReports() {
+    // v2.1.19: the reports view is reached from the TV home's
+    // Settings row, so closing it goes home.
+    if (IS_TV) { goTvHome(null); return; }
     showScreen('library');
-    restoreTvLibraryFocus(null, true);
   }
 
   // The focusable controls of a TV form-style screen (Add,
@@ -1096,87 +1212,105 @@
     return 'On this device';
   }
 
-  // v2.1.17 (TV only): build the Lemuroid-style row shells —
-  // one row per console that has games, in the app's system
-  // order, each a header (the console's name and game count)
-  // over a horizontally scrolling strip that the console's
-  // cards are then filed into. Returns a map of system id ->
-  // strip element.
-  function buildTvRowShells(list, games) {
-    var counts = {};
-    games.forEach(function (g) { counts[g.system] = (counts[g.system] || 0) + 1; });
-    var strips = {};
-    SYSTEMS.forEach(function (sys) {
-      if (sys.id === 'all' || !counts[sys.id]) return;
-      var row = document.createElement('li');
-      row.className = 'tv-row';
-      row.setAttribute('role', 'listitem');
-      var head = document.createElement('h3');
-      head.className = 'tv-row-title';
-      head.textContent = sys.label + ' — ' + counts[sys.id] + (counts[sys.id] === 1 ? ' game' : ' games');
-      var strip = document.createElement('ul');
-      strip.className = 'tv-row-strip';
-      strip.setAttribute('role', 'list');
-      row.appendChild(head);
-      row.appendChild(strip);
-      list.appendChild(row);
-      strips[sys.id] = strip;
-    });
-    return strips;
-  }
-
-  // v2.1.17 (TV only): keep the focused card on screen — the
-  // row strip scrolls sideways to it and the page scrolls its
-  // row into view.
+  // v2.1.17 (TV only): keep the focused card or tile on
+  // screen — a sideways-scrolling row scrolls to it and the
+  // page scrolls it into view.
   function scrollCardIntoView(el) {
     try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
     catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
   }
 
+  // v2.1.19 (TV only): the element a library focus restore
+  // should land on. On the home (currentTab 'all'): the tile
+  // goTvHome asked for, else the tile or settings tile that
+  // held focus before the rebuild, else the home's default
+  // target. In a console's games view: the card of the game
+  // that held focus, else the first card.
+  function tvLibraryFocusTarget(prev) {
+    if (currentTab === 'all') {
+      if (tvHomeFocusSystem) {
+        var want = document.querySelector('.tv-sys-tile[data-system="' + tvHomeFocusSystem + '"]');
+        tvHomeFocusSystem = null;
+        if (want) return want;
+      }
+      if (prev && prev.kind === 'sys') {
+        var pt = document.querySelector('.tv-sys-tile[data-system="' + prev.id + '"]');
+        if (pt) return pt;
+      }
+      if (prev && prev.kind === 'set') {
+        var ps = document.getElementById(prev.id);
+        if (ps && ps.classList.contains('tv-set-tile')) return ps;
+      }
+      return tvHomeDefaultTarget();
+    }
+    if (prev && prev.kind === 'game') {
+      var cards = document.querySelectorAll('.game-card');
+      for (var i = 0; i < cards.length; i++) {
+        if (cards[i].__game && cards[i].__game.id === prev.id) return cards[i];
+      }
+    }
+    return document.querySelector('.game-card');
+  }
+
   // v2.1.17 (TV only): after the library is rebuilt, put focus
-  // back where the rebuild found it — the same game if it is
-  // still listed, else the first card, else (an empty library)
-  // the Menu button — so focus is never left sitting on an
+  // back where the rebuild found it — the same game, tile or
+  // settings tile if it is still there, else the view's first
+  // port of call — so focus is never left sitting on an
   // element the rebuild removed. Only acts when focus was in
-  // the game list or has been lost entirely; focus resting on
-  // the Menu button or in an open menu is left alone.
-  function restoreTvLibraryFocus(prevGameId, focusWasInList) {
+  // the library or has been lost entirely; focus resting
+  // somewhere else on purpose is left alone. v2.1.19: the
+  // "before" snapshot is a descriptor ({kind, id}) covering
+  // cards and both tile rows, and the empty-library fallback
+  // is the home's default target instead of the retired
+  // side menu's button.
+  function restoreTvLibraryFocus(prev, focusWasInList) {
     if (!IS_TV) return;
     if ($('libraryScreen').hidden) return;
-    if (tvMenuOpen() || consoleMenuOpen()) return;
+    if (consoleMenuOpen()) return;
     var ae = document.activeElement;
     var focusLost = !ae || ae === document.body || !document.contains(ae);
     if (!focusWasInList && !focusLost) return;
-    var target = null;
-    if (prevGameId) {
-      var cards = document.querySelectorAll('.game-card');
-      for (var i = 0; i < cards.length; i++) {
-        if (cards[i].__game && cards[i].__game.id === prevGameId) { target = cards[i]; break; }
-      }
-    }
-    if (!target) target = document.querySelector('.game-card');
+    var target = tvLibraryFocusTarget(prev);
     if (target) { target.focus(); scrollCardIntoView(target); }
-    else focusTvMenuBtn();
   }
 
   function renderList() {
     var list = $('gameList');
-    // v2.1.17 (TV only): note which game holds focus before
-    // the list is rebuilt, so restoreTvLibraryFocus can put
-    // focus back on the same game afterwards.
-    var tvPrevGameId = null;
-    var tvFocusWasInList = false;
+    // v2.1.17 (TV only): note what holds focus before the
+    // library is rebuilt, so restoreTvLibraryFocus can put
+    // focus back on the same game or tile afterwards.
+    // v2.1.19: the snapshot covers the whole library — a game
+    // card, a Systems tile, or a Settings tile — as a
+    // {kind, id} descriptor.
+    var tvPrev = null;
+    var tvFocusInLib = false;
     if (IS_TV) {
       var pae = document.activeElement;
-      if (pae && list.contains(pae)) {
-        tvFocusWasInList = true;
-        var pcard = (pae.classList && pae.classList.contains('game-card')) ? pae
-          : (pae.parentElement ? pae.parentElement.querySelector('.game-card') : null);
-        if (pcard && pcard.__game) tvPrevGameId = pcard.__game.id;
+      if (pae && $('libraryScreen').contains(pae)) {
+        tvFocusInLib = true;
+        if (pae.classList && pae.classList.contains('tv-sys-tile')) {
+          tvPrev = { kind: 'sys', id: pae.getAttribute('data-system') };
+        } else if (pae.classList && pae.classList.contains('tv-set-tile')) {
+          tvPrev = { kind: 'set', id: pae.id };
+        } else {
+          var pcard = (pae.classList && pae.classList.contains('game-card')) ? pae
+            : (pae.parentElement ? pae.parentElement.querySelector('.game-card') : null);
+          if (pcard && pcard.__game) tvPrev = { kind: 'game', id: pcard.__game.id };
+        }
       }
     }
     list.innerHTML = '';
     var games = filteredGames();
+    // v2.1.19 (TV only): a games view whose console has
+    // emptied out — a rescan that removed its last game, a
+    // delete — falls back to the home view instead of
+    // stranding the user on an empty grid. Handheld keeps the
+    // chosen tab and its "no games yet" line, as before.
+    if (IS_TV && currentTab !== 'all' && games.length === 0) {
+      currentTab = 'all';
+      buildTabs();
+      games = filteredGames();
+    }
     $('gameCount').textContent = games.length + (games.length === 1 ? ' game' : ' games');
     var empty = $('emptyState');
     if (games.length === 0) {
@@ -1187,14 +1321,24 @@
     } else {
       empty.hidden = true;
     }
-    // v2.1.17 (TV only): the console rows' shells. On handheld
-    // tvStrips stays null and every card goes straight into
-    // the grid exactly as before.
-    var tvStrips = IS_TV ? buildTvRowShells(list, games) : null;
+    // v2.1.19 (TV only): rebuild the home's tiles from this
+    // same library snapshot, and dress the library in the
+    // view class that shows the home or the games view (plus
+    // the games view's header). On handheld none of this
+    // runs and every card goes into the grid exactly as
+    // before.
+    if (IS_TV) {
+      buildTvHome(games);
+      var lib = $('libraryScreen');
+      lib.classList.toggle('tv-view-home', currentTab === 'all');
+      lib.classList.toggle('tv-view-games', currentTab !== 'all');
+      if (currentTab !== 'all') {
+        $('tvGamesHead').textContent = systemLabel(currentTab) + ' — ' + games.length + (games.length === 1 ? ' game' : ' games');
+      }
+    }
     games.forEach(function (game) {
       var li = document.createElement('li');
       li.setAttribute('role', 'listitem');
-      if (IS_TV) li.className = 'tv-row-cell';
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'game-card';
@@ -1230,10 +1374,9 @@
       opt.addEventListener('click', function () { openEdit(game); });
       opt.addEventListener('focus', function () { if (IS_TV) scrollCardIntoView(opt); });
       li.appendChild(opt);
-      if (tvStrips) (tvStrips[game.system] || list).appendChild(li);
-      else list.appendChild(li);
+      list.appendChild(li);
     });
-    if (IS_TV) restoreTvLibraryFocus(tvPrevGameId, tvFocusWasInList);
+    if (IS_TV) restoreTvLibraryFocus(tvPrev, tvFocusInLib);
   }
 
   // ---------- Cover art (v2.0.3, restored v2.1.0) ----------
@@ -3015,18 +3158,18 @@
 
 
 
-  // TV remote Back: close the side menu if it is open, leave the
-  // player if in one, otherwise exit the app. v2.1.7: the
-  // console menu closes the same way when it is the open one.
+  // TV remote Back: close the console menu if it is open,
+  // leave the player if in one, otherwise exit the app.
   // v2.1.17: on TV, Back from the reports view or from the
   // Add / Edit screens returns to the library with focus
   // restored — it used to fall through to 'exit' and close
-  // the whole app from Add / Edit.
+  // the whole app from Add / Edit. v2.1.19: on TV those
+  // returns land on the home screen (the reports view and
+  // Add are launched from it; Edit keeps its console's tile),
+  // and Back from a console's games view goes home to that
+  // console's tile. Back on the home screen itself still
+  // exits, as before.
   window.tvBack = function () {
-    if (tvMenuOpen()) {
-      closeTvMenu(true);
-      return 'handled';
-    }
     if (consoleMenuOpen()) {
       closeConsoleMenu(true);
       return 'handled';
@@ -3036,8 +3179,11 @@
       return 'handled';
     }
     if (IS_TV && (!$('addScreen').hidden || !$('editScreen').hidden)) {
-      showScreen('library');
-      restoreTvLibraryFocus(null, true);
+      goTvHome(currentTab === 'all' ? null : currentTab);
+      return 'handled';
+    }
+    if (IS_TV && currentTab !== 'all' && !$('libraryScreen').hidden) {
+      goTvHome(currentTab);
       return 'handled';
     }
     if (!$('playerScreen').hidden) {
@@ -3196,7 +3342,7 @@
   // ---------- Wire up ----------
 
   // The library's header actions, as named functions so both the
-  // library buttons and the TV side menu can run them.
+  // library buttons and the TV home's Settings tiles can run them.
   function goAddGame() {
     setStatus($('addStatus'), '', '');
     $('addChdHint').hidden = true;
@@ -3209,15 +3355,11 @@
     moveTvReportsBlocks();
     window.addEventListener('keydown', libraryGridNav);
     window.addEventListener('keydown', tvFormNav);
-    // Escape closes the TV side menu (desktop testing; on the TV
-    // the remote Back key goes through tvBack instead). v2.1.7:
-    // Escape closes the console menu the same way.
+    // Escape closes the console menu (desktop testing; on the
+    // TV the remote Back key goes through tvBack instead).
     window.addEventListener('keydown', function (ev) {
       if (ev.key !== 'Escape') return;
-      if (tvMenuOpen()) {
-        ev.preventDefault();
-        closeTvMenu(true);
-      } else if (consoleMenuOpen()) {
+      if (consoleMenuOpen()) {
         ev.preventDefault();
         closeConsoleMenu(true);
       }
@@ -3241,8 +3383,6 @@
     refreshN64ScreenReport();
     updateBiosStatus();
 
-    $('tvMenuBtn').addEventListener('click', openTvMenu);
-    $('tvMenuCloseBtn').addEventListener('click', function () { closeTvMenu(true); });
     $('tvReportsBackBtn').addEventListener('click', function () { closeTvReports(); });
     $('consoleMenuBtn').addEventListener('click', openConsoleMenu);
     $('consoleMenuCloseBtn').addEventListener('click', function () { closeConsoleMenu(true); });
