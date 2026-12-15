@@ -338,6 +338,21 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // producing digital silence), or a real peak with nothing at
     // the speaker (the fault is downstream — queue, drain, track).
     private val diagPeakAbs = AtomicInteger(0)
+    // v2.1.22: the delivered frame size and the draw canvas size,
+    // folded into the diagnostics line below (recorded in
+    // onVideoFrame and drawFrame). This is the main player's
+    // equivalent of the N64 player's screen report: the two
+    // numbers that decide whether a system's picture fills the
+    // screen — the bitmap the core delivered, and the canvas
+    // drawFrame drew it onto (on TV the draw stretches the bitmap
+    // to the whole canvas). Added when Genesis was reported not
+    // filling the TV while PlayStation did, even though both run
+    // through this same frame path: the next device test reads
+    // the answer off the library screen instead of guessing.
+    private val diagFrameW = AtomicInteger(0)
+    private val diagFrameH = AtomicInteger(0)
+    private val diagScreenW = AtomicInteger(0)
+    private val diagScreenH = AtomicInteger(0)
     // v2.1.15: Genesis Plus GX variable log (Sega systems only;
     // see logGxVariable). The era-diff against the November
     // player (v1.6.2) proved the player layer did NOT change
@@ -629,6 +644,12 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             if (back == null || back.width != frame.width || back.height != frame.height) {
                 back = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
                 videoBackBitmap = back
+                // v2.1.22: record the delivered frame size for
+                // the diagnostics line (see diagFrameW). Only on
+                // a size change — the same moments the bitmap is
+                // recreated — so this costs nothing per frame.
+                diagFrameW.set(frame.width)
+                diagFrameH.set(frame.height)
             }
             back.setPixels(frame.pixels, 0, frame.width, 0, 0, frame.width, frame.height)
             val postDraw = synchronized(videoLock) {
@@ -1236,7 +1257,12 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                     // the core asked for and the exact answers it
                     // got, on the same library-screen line.
                     val gxVars = gxVariableLogText()
-                    val diag = if (gxVars.isNotEmpty()) "$diagBase | GX vars: $gxVars" else diagBase
+                    // v2.1.22: the screen measurement (see
+                    // diagFrameW) rides the same line: the frame
+                    // size the core delivered and the canvas size
+                    // it was drawn onto.
+                    val frameText = " | frame ${diagFrameW.get()}x${diagFrameH.get()}, screen ${diagScreenW.get()}x${diagScreenH.get()}"
+                    val diag = if (gxVars.isNotEmpty()) "$diagBase$frameText | GX vars: $gxVars" else "$diagBase$frameText"
                     Log.i(TAG, "audio diag: $diag")
                     reportAudioDiag(diag)
                     diagFramesRun = 0
@@ -1273,6 +1299,11 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             canvas.drawColor(Color.BLACK)
             val sw = canvas.width.toFloat()
             val sh = canvas.height.toFloat()
+            // v2.1.22: record the canvas size for the diagnostics
+            // line (see diagFrameW) — the screen half of the
+            // frame/screen pair.
+            diagScreenW.set(canvas.width)
+            diagScreenH.set(canvas.height)
             if (isTvDevice) {
                 // v2.1.20 (TV only): fill the whole screen. The
                 // aspect fit below leaves a 4:3 game as a box in

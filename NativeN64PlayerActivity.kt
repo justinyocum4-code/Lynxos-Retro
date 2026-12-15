@@ -610,6 +610,22 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
      * the creation-time size in onCreate and fitGameSurface() so
      * the two can never disagree. */
     private fun fittedSize(sw: Int, sh: Int, aspect: Float): Pair<Int, Int> {
+        // TV (v2.1.22): the game surface takes the whole screen, so
+        // the core's picture stretches to fill the TV — no 4:3 fit,
+        // no black bars down the sides (Justin's ask after v2.1.21:
+        // the fitted 1440x1080 view left bars on the 1920x1080 TV).
+        // This changes only the VIEW size, at the same two moments
+        // the fitted size was always set (creation and re-fit): the
+        // C bridge reads the window size for its GL viewport, so
+        // the viewport becomes the full screen too. The window
+        // BUFFERS are untouched — they are still set to the core's
+        // own geometry (640x480) at the deferred context_reset by
+        // apply_core_buffer_geometry (the v2.1.15 mechanism), and
+        // the compositor scales those buffers up to this view, the
+        // same scaling that made the v2.1.15 phone fix work. No
+        // size ever changes mid-stream (the v2.1.10 lesson).
+        // Handheld keeps the fitted rect below, byte-identical.
+        if (isTvDevice) return sw to sh
         // Fit inside the screen: width-limited when the screen is
         // narrower than the picture shape, height-limited otherwise.
         return if (sw.toFloat() / sh.toFloat() > aspect) {
