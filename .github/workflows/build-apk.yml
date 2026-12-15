@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.24'
+        default: '2.1.25'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '86'
+        default: '87'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The game menu opens reliably from the controller, and Reports now shows what each button press sends.'
+        default: 'The game controller is mapped for every system, so every game is playable with the pad.'
 
 jobs:
   build:
@@ -4214,6 +4214,31 @@ jobs:
               public boolean dispatchKeyEvent(KeyEvent event) {
                   int code = event.getKeyCode();
                   int action = event.getAction();
+                  /* v2.1.25: a paired gamepad is not the remote.
+                     Its keys pass straight through untouched:
+                     during a web-player game the emulator reads
+                     the pad itself (the Gamepad API), so the
+                     remote's sideways D-pad rotation, Back chords
+                     and Back tap/hold tricks below must never
+                     touch pad keys — a rotated pad D-pad press
+                     would fight the emulator's own correct
+                     reading, and a pad Back (the Select button on
+                     pads that send it that way) would inject a
+                     stray button or exit the game, when Select
+                     belongs to the game. The remote's own events
+                     carry no gamepad source and run through every
+                     branch below exactly as before. One exception:
+                     during a game a pad Back is swallowed
+                     silently — passed on, it would leave the game
+                     through the normal back handling; the pad's
+                     Select reaches the game through the emulator's
+                     own gamepad reading instead. */
+                  int src = event.getSource();
+                  if ((src & InputDevice.SOURCE_GAMEPAD) != 0
+                          || (src & InputDevice.SOURCE_JOYSTICK) != 0) {
+                      if (gamePlaying && code == KeyEvent.KEYCODE_BACK) return true;
+                      return super.dispatchKeyEvent(event);
+                  }
                   if (code == KeyEvent.KEYCODE_BACK) {
                       if (action == KeyEvent.ACTION_DOWN) {
                           if (event.getRepeatCount() == 0) {
