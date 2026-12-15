@@ -40,7 +40,8 @@
      v1.5.0 page): dark cards in the current library look, the
      record text near-white and copyable; the crash record
      keeps its line breaks and scrolls past a cap. */
-  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap, #n64AudioDiagWrap, #n64MenuOutcomeWrap, #mainMenuOutcomeWrap, #padKeyServiceWrap, #padKeyPlayerWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap, #n64AudioDiagWrap, #n64MenuOutcomeWrap, #mainMenuOutcomeWrap, #padKeyServiceWrap, #padKeyPlayerWrap, #exitTraceWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #exitTrace { white-space: pre-line; }
   #lastPlayerClose, #ps1AudioDiag, #n64ScreenReport, #n64AudioDiag, #n64MenuOutcome, #mainMenuOutcome, #padKeyService, #padKeyPlayer { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
   #lastN64Crash, #lastMainCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
@@ -212,6 +213,19 @@
     <div id="padKeyPlayerWrap" hidden>
       <p id="padKeyPlayer" role="status"></p>
       <button type="button" id="dismissPadKeyPlayerBtn">Dismiss</button>
+    </div>
+    <!-- Exit trace (v2.1.28): the rolling log of the last
+         steps of a game session's way out — the player's
+         finish starting (with its route), its teardown
+         finishing, its onDestroy, and the library's resume —
+         written by the native side as each step happens. If a
+         quit ever lands on a black screen again, the lines
+         present (and the one missing) say which side of the
+         return failed. Lives here with the other report
+         blocks, so on TV it moves into Reports with them. -->
+    <div id="exitTraceWrap" hidden>
+      <p id="exitTrace" role="status"></p>
+      <button type="button" id="dismissExitTraceBtn">Dismiss</button>
     </div>
     <!-- TV home (v2.1.19): on TV the library opens here — a
          Systems row with one tile per console that has games,
@@ -655,6 +669,7 @@
       refreshMainMenuOutcome();
       refreshPadKeyService();
       refreshPadKeyPlayer();
+      refreshExitTrace();
       // v2.1.19 (TV only): coming back to the library from
       // another screen must not strand focus on that screen's
       // controls — land it on the library's own.
@@ -1028,6 +1043,40 @@
     if (wrap) wrap.hidden = true;
   }
 
+  // Exit trace (v2.1.28): the rolling log of a game
+  // session's way out, persisted by the native side as each
+  // step happens (player finish, teardown, onDestroy,
+  // library resume) and read back here like the other
+  // report lines; Dismiss clears it.
+  function refreshExitTrace() {
+    try {
+      var el = $('exitTrace'), wrap = $('exitTraceWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getExitTrace) {
+        record = window.LynxosRetro.getExitTrace() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearExitTrace() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearExitTrace) {
+        window.LynxosRetro.clearExitTrace();
+      }
+    } catch (e) {}
+    var el = $('exitTrace'), wrap = $('exitTraceWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
   // ---------- Console menu + library ----------
 
   // v2.1.7: buildTabs keeps its name and its callers (init,
@@ -1248,7 +1297,7 @@
     if (!IS_TV) return;
     var home = $('tvReportsHome');
     if (!home) return;
-    ['scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap'].forEach(function (id) {
+    ['scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap', 'exitTraceWrap'].forEach(function (id) {
       var el = $(id);
       if (el) home.appendChild(el);
     });
@@ -1266,6 +1315,7 @@
     refreshMainMenuOutcome();
     refreshPadKeyService();
     refreshPadKeyPlayer();
+    refreshExitTrace();
     showScreen('reports');
     announce('Reports.');
     var controls = tvFormControls($('tvReportsScreen'));
@@ -1892,6 +1942,22 @@
   // speaks first for the .bins it can tell apart: one whose
   // size marks it as a CD disc image arrives with its system
   // already named, and __romsScanResult prefers that.
+  // Firmware is never a game (v2.1.28): a file whose name
+  // marks it as a BIOS — "bios" anywhere in the name, or the
+  // SCPH#### PlayStation BIOS naming (scph followed by
+  // digits, the SCPH-1001 / SCPH_1001 spellings included) —
+  // is skipped by the filing in __romsScanResult, whatever
+  // its extension or size made the native scan call it.
+  // Justin's PlayStation BIOS lives in his ROMs folder for
+  // the BIOS picker; as a lone 512 KB .bin it does not trip
+  // the CD-disc rule (not a multiple of 2352, under 16 MB),
+  // so it fell through to the extension table below and was
+  // filed as a Genesis game.
+  function folderFileLooksLikeBios(name) {
+    var n = (name || '').toLowerCase();
+    return n.indexOf('bios') !== -1 || /scph[-_]?\d/.test(n);
+  }
+
   function folderSystemForExt(ext) {
     switch (ext) {
       case 'nes': return 'nes';
@@ -2037,7 +2103,16 @@
     var kept = localGames.filter(function (g) { return g.source !== 'folder'; });
     var added = 0;
     var fresh = [];
+    var biosNotes = [];
     (res.games || []).forEach(function (g) {
+      // v2.1.28: a BIOS file is never filed as a game, on
+      // any system (see folderFileLooksLikeBios); the skip
+      // is explained in the scan notes, in the same style as
+      // the scan's other judgment calls.
+      if (folderFileLooksLikeBios(g.name)) {
+        biosNotes.push(g.title + ': skipped — this looks like a BIOS file, not a game.');
+        return;
+      }
       // v2.1.8: the scan itself names the system when it has
       // made the call (a lone .bin it recognised as a CD disc
       // image); the extension table is the fallback.
@@ -2070,7 +2145,7 @@
     // (a disc file found in a different folder, a lone .bin
     // filed as a CD disc image). Same line, same rule: shown
     // as text, replaced by every new scan.
-    var notes = res.notes || res.warnings || [];
+    var notes = (res.notes || res.warnings || []).concat(biosNotes);
     var warnLine = $('scanWarnings');
     if (warnLine) {
       if (notes.length) {
@@ -3609,6 +3684,7 @@
     refreshMainMenuOutcome();
     refreshPadKeyService();
     refreshPadKeyPlayer();
+    refreshExitTrace();
     updateBiosStatus();
 
     $('tvReportsBackBtn').addEventListener('click', function () { closeTvReports(); });
@@ -3624,6 +3700,7 @@
     $('dismissMainMenuOutcomeBtn').addEventListener('click', clearMainMenuOutcome);
     $('dismissPadKeyServiceBtn').addEventListener('click', clearPadKeyService);
     $('dismissPadKeyPlayerBtn').addEventListener('click', clearPadKeyPlayer);
+    $('dismissExitTraceBtn').addEventListener('click', clearExitTrace);
     $('addGameBtn').addEventListener('click', goAddGame);
     $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('addSaveBtn').addEventListener('click', addGame);

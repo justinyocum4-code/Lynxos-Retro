@@ -134,10 +134,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // save made before slots existed IS slot 1 — nothing to
         // migrate, nothing lost.
         private const val SAVE_SLOTS = 4
-        // Menu Exit safety net (v2.1.27): how long after an Exit
-        // choice the player checks whether it is still in front
-        // and finishes itself if so. See exitFromMenu.
-        private const val EXIT_SAFETY_NET_MS = 2500L
         // Gamepad right stick past this deflection presses the
         // matching C button; the left trigger axis past this
         // presses Z (v2.1.23).
@@ -412,7 +408,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
      * speech is gone, the Toast remains.) Posted on mainHandler
      * and cancelled in finishPlayer(), so it cannot leak the
      * Activity past its end. */
-    private val finishPlayerRunnable = Runnable { finishPlayer() }
+    private val finishPlayerRunnable = Runnable { finishPlayer("delayed finish") }
 
     private fun finishPlayerDelayed() {
         mainHandler.postDelayed(finishPlayerRunnable, 2500)
@@ -420,7 +416,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var videoCheckDone = false
 
     private val exitRunnable = Runnable {
-        if (backHeld && !backChordUsed) finishPlayer()
+        if (backHeld && !backChordUsed) finishPlayer("remote Back hold")
     }
 
     // Start watchdog: if the frame loop has not started 30 s after
@@ -440,7 +436,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             mainHandler.postDelayed({
                 if (!running.get()) {
                     reportOutcome("hang", "Still waiting: $loadStage.", hard = true)
-                    finishPlayer()
+                    finishPlayer("watchdog")
                 }
             }, 5000L)
         }
@@ -1898,32 +1894,23 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Exit game, chosen in the menu (v2.1.27 hardening). The
-     * outcome is recorded first, so the library screen says
-     * the game was exited on purpose whatever happens next.
-     * The finish itself is posted as a fresh main-loop task —
-     * the same shape as the remote's hold-Back exit, which
-     * works — instead of running inside this click's dispatch
-     * stack, and a safety net follows it: if the player is
-     * still in front a few seconds later, it finishes itself
-     * directly. finish() on an activity that is already
-     * finishing is a no-op, and onDestroy's finishPlayer call
-     * runs whatever teardown remains, so the net can only
-     * ever complete an exit, never double one. (On device, an
-     * exit chosen in the menu once left the player sitting on
-     * a black screen — core stopped, activity in front — until
-     * a remote Back closed it; every step of the old inline
-     * chain verified sound in the shipped code, so the exit
-     * no longer depends on that one chain alone.) */
+    /** Exit game, chosen in the menu (v2.1.28): the outcome
+     * is recorded first, so the library screen says the game
+     * was exited on purpose whatever happens next, then
+     * finishPlayer finishes the activity at once — the
+     * finish no longer waits on any teardown, so there is
+     * nothing left for a posted task or a safety net to
+     * rescue. (On device, an exit chosen in the menu once
+     * left the player sitting on a black screen — core
+     * stopped, activity in front — until a remote Back
+     * closed it; the v2.1.27 hardening did not cure it,
+     * which is why the finish itself changed shape.) */
     private fun exitFromMenu() {
         val text = "Exited $gameTitle."
         lastMenuOutcome = text
         reportMenuOutcome(text)
         closeMenu()
-        mainHandler.post { finishPlayer() }
-        mainHandler.postDelayed({
-            if (!isFinishing && !isDestroyed) finish()
-        }, EXIT_SAFETY_NET_MS)
+        finishPlayer("menu Exit")
     }
 
     private fun queueCoreCommand(cmd: Int, slot: Int) {
@@ -2257,10 +2244,36 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         root.addView(rBtn)
     }
 
-    private fun finishPlayer() {
-        if (closed.getAndSet(true)) return
+    /* The route that first asked for the finish (v2.1.28) —
+     * "menu Exit", "remote Back hold", "watchdog", "delayed
+     * finish", or "system" when onDestroy is the first
+     * caller — kept for the exit trace line onDestroy
+     * writes. */
+    @Volatile private var exitRoute = "system"
+
+    /** Finish the player (v2.1.28, restructured). Up to
+     * v2.1.27 this method did its teardown FIRST, on the
+     * calling (main) thread — joining the core thread and
+     * stopping the audio drain — and called finish() only
+     * as its last act, so every wait in teardown was a wait
+     * to leave; and the v2.1.27 safety net, posted to the
+     * same main handler, could never run while the main
+     * thread sat inside this method. The order is now
+     * reversed: the cheap bookkeeping below runs, finish()
+     * is called at once, and the teardown moves to
+     * teardownPlayer() on a background thread. The main
+     * thread never joins the core thread again, so the exit
+     * cannot stall behind it; the process outlives the
+     * activity, and the core thread the teardown joins is
+     * stopped by the closed/running flags set here, so
+     * nothing can resurrect the activity. */
+    private fun finishPlayer(route: String = "player") {
+        if (closed.getAndSet(true)) { finish(); return }
+        exitRoute = route
+        try { MainActivity.reportExitTrace("Nintendo 64 player ($gameTitle): finish started, route $route.") } catch (e: Exception) { }
         // In-game menu (v2.1.23): unpark the core thread first,
-        // so the join below is prompt even if the menu is open.
+        // so the teardown thread's join is prompt even if the
+        // menu is open.
         menuOpen = false
         synchronized(pauseLock) { pauseLock.notifyAll() }
         // Screen measurement (v2.1.14): persist this launch's
@@ -2277,9 +2290,32 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         mainHandler.removeCallbacks(exitRunnable)
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.removeCallbacks(videoCheck)
-        try {
-            coreThread?.join(1000)
-        } catch (e: Exception) {
+        // v2.1.28: the teardown below used to run here, on
+        // this thread, before finish() — it now runs on its
+        // own thread, and finish() follows at once.
+        val td = Thread { teardownPlayer() }
+        td.isDaemon = true
+        td.name = "lynxos-n64-teardown"
+        td.start()
+        finish()
+    }
+
+    /** The teardown half of the exit (v2.1.28): the bounded
+     * core-thread join and the audio stop/release
+     * finishPlayer used to do on the calling thread, in the
+     * same order and with the same bounds, now on a
+     * background thread where the wait holds nothing up.
+     * The core thread is stopped by the closed/running
+     * flags finishPlayer set before starting this thread,
+     * so the join always ends; if the process dies first,
+     * nothing here is owed. */
+    private fun teardownPlayer() {
+        val ct = coreThread
+        if (ct != null && Thread.currentThread() !== ct) {
+            try {
+                ct.join(1000)
+            } catch (e: Exception) {
+            }
         }
         // Stop the audio drain first (v1.4.11): it is the only other
         // thread touching the track, and it must be gone before the
@@ -2294,11 +2330,12 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
         }
         audioTrack = null
-        finish()
+        try { MainActivity.reportExitTrace("Nintendo 64 player ($gameTitle): teardown finished.") } catch (e: Exception) { }
     }
 
     override fun onDestroy() {
         finishPlayer()
+        try { MainActivity.reportExitTrace("Nintendo 64 player ($gameTitle): onDestroy ran, route $exitRoute.") } catch (e: Exception) { }
         super.onDestroy()
     }
 

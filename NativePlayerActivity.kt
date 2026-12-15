@@ -169,10 +169,6 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // Save slots per game (v2.1.27): four, in the menu's
         // slot list, same as the N64 player.
         private const val SAVE_SLOTS = 4
-        // Menu Exit safety net (v2.1.27): how long after an Exit
-        // choice the player checks whether it is still in front
-        // and finishes itself if so. See exitFromMenu.
-        private const val EXIT_SAFETY_NET_MS = 2500L
     }
 
     private lateinit var surfaceView: SurfaceView
@@ -498,7 +494,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private var videoCheckDone = false
 
     private val exitRunnable = Runnable {
-        if (backHeld && !backChordUsed) finishPlayer()
+        if (backHeld && !backChordUsed) finishPlayer("remote Back hold")
     }
 
     // Start watchdog (v1.4.14), same shape as the N64 player but
@@ -535,7 +531,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 mainHandler.postDelayed({
                     if (!running.get() && !closed.get()) {
                         reportOutcome("hang", "The game did not start after two and a half minutes.", hard = true)
-                        finishPlayer()
+                        finishPlayer("watchdog")
                     }
                 }, 5000L)
                 return
@@ -1980,25 +1976,17 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Exit game, chosen in the menu: the same hardening as
-     * the N64 player's exit (v2.1.27) — the outcome is
-     * recorded first, the finish runs as a fresh main-loop
-     * task (the shape of the remote's hold-Back exit, which
-     * works), and a safety net finishes the activity directly
-     * if it is somehow still in front a few seconds later.
-     * finish() on an already-finishing activity is a no-op,
-     * and onDestroy's finishPlayer call runs whatever
-     * teardown remains, so the net can only ever complete an
-     * exit, never double one. */
+    /** Exit game, chosen in the menu (v2.1.28): the outcome
+     * is recorded first, then finishPlayer finishes the
+     * activity at once — the finish no longer waits on any
+     * teardown, so there is nothing left for a posted task
+     * or a safety net to rescue. */
     private fun exitFromMenu() {
         val text = "Exited $gameTitle."
         lastMenuOutcome = text
         reportMenuOutcome(text)
         closeMenu()
-        mainHandler.post { finishPlayer() }
-        mainHandler.postDelayed({
-            if (!isFinishing && !isDestroyed) finish()
-        }, EXIT_SAFETY_NET_MS)
+        finishPlayer("menu Exit")
     }
 
     private fun queueCoreCommand(cmd: Int, slot: Int) {
@@ -2622,17 +2610,43 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * "The game stopped" Toast gets its full time on screen before
      * the player closes. Posted on mainHandler and cancelled in
      * finishPlayer(), so it cannot leak the Activity past its end. */
-    private val finishPlayerRunnable = Runnable { finishPlayer() }
+    private val finishPlayerRunnable = Runnable { finishPlayer("delayed finish") }
 
     private fun finishPlayerDelayed() {
         mainHandler.postDelayed(finishPlayerRunnable, 2500)
     }
 
-    private fun finishPlayer() {
-        if (closed.getAndSet(true)) return
-        // In-game menu (v2.1.27): unpark the emulation thread
-        // first, so the joins below are prompt even if the
-        // menu is open.
+    /* The route that first asked for the finish (v2.1.28) —
+     * "menu Exit", "remote Back hold", "watchdog", "delayed
+     * finish", or "system" when onDestroy is the first
+     * caller — kept for the exit trace line onDestroy
+     * writes. */
+    @Volatile private var exitRoute = "system"
+
+    /** Finish the player (v2.1.28, restructured). Up to
+     * v2.1.27 this method did all its teardown FIRST, on the
+     * calling (main) thread — joining the load and loop
+     * threads and waiting on coreLock, which the load thread
+     * can hold for a whole slow disc load — and called
+     * finish() only as its last act, so every wait in
+     * teardown was a wait to leave; and the v2.1.27 safety
+     * net, posted to the same main handler, could never run
+     * while the main thread sat inside this method. The
+     * order is now reversed: the cheap bookkeeping below
+     * runs, finish() is called at once, and the teardown
+     * moves to teardownPlayer() on a background thread. The
+     * main thread never joins or waits on the emulation
+     * threads again, so the exit cannot stall behind them;
+     * the process outlives the activity, and the threads the
+     * teardown joins are stopped by the closed/running flags
+     * set here, so nothing can resurrect the activity. */
+    private fun finishPlayer(route: String = "player") {
+        if (closed.getAndSet(true)) { finish(); return }
+        exitRoute = route
+        try { MainActivity.reportExitTrace("Main player ($gameTitle): finish started, route $route.") } catch (e: Exception) { }
+        // In-game menu: unpark the emulation thread first,
+        // so the teardown thread's joins are prompt even if
+        // the menu is open.
         menuOpen = false
         synchronized(pauseLock) { pauseLock.notifyAll() }
         mainHandler.removeCallbacks(finishPlayerRunnable)
@@ -2653,14 +2667,37 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // already recorded): clear the launch marker so MainActivity
         // does not announce this return as a silent crash.
         try { MainActivity.clearPlayerLaunchMarker() } catch (e: Exception) { }
-        // v2.1.10: a clean exit disarms the crash recorder, so a
-        // later unrelated native crash is not written up as this
-        // player's. The crash file itself is left alone.
-        try { nativeDisarmMainCrashRecorder() } catch (e: Throwable) { }
         running.set(false)
         mainHandler.removeCallbacks(exitRunnable)
         mainHandler.removeCallbacks(startWatchdog)
         mainHandler.removeCallbacks(videoCheck)
+        // v2.1.28: the teardown below used to run here, on
+        // this thread, before finish() — it now runs on its
+        // own thread, and finish() follows at once.
+        val td = Thread { teardownPlayer() }
+        td.isDaemon = true
+        td.name = "lynxos-main-teardown"
+        td.start()
+        finish()
+    }
+
+    /** The teardown half of the exit (v2.1.28): everything
+     * finishPlayer used to do on the calling thread after
+     * its bookkeeping — the crash-recorder disarm, the
+     * bounded thread joins, the drain stops, the save-RAM
+     * write and core close under coreLock, the audio
+     * release — in the same order and with the same bounds,
+     * now on a background thread where its waits hold
+     * nothing up. The threads it joins are stopped by the
+     * closed/running flags finishPlayer set before starting
+     * it, so it always ends; if the process dies first,
+     * nothing here is owed — the core is in-memory state,
+     * and the save RAM is also written during play. */
+    private fun teardownPlayer() {
+        // v2.1.10: a clean exit disarms the crash recorder, so a
+        // later unrelated native crash is not written up as this
+        // player's. The crash file itself is left alone.
+        try { nativeDisarmMainCrashRecorder() } catch (e: Throwable) { }
         // v1.6.1: wait briefly for the load thread before closing
         // the core — if it is still in the LibretroCore
         // constructor / loadGame, the core field is still null and
@@ -2674,7 +2711,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         if (lt != null && Thread.currentThread() !== lt) {
             try { lt.join(2000) } catch (e: Exception) { }
         }
-        try { loopThread?.join(1000) } catch (e: Exception) { }
+        val ot = loopThread
+        if (ot != null && Thread.currentThread() !== ot) {
+            try { ot.join(1000) } catch (e: Exception) { }
+        }
         // Stop the video drain before closing the core (v1.4.13):
         // the emulation thread is joined, so no new frames arrive,
         // and stopping here guarantees no draw runs after the
@@ -2700,11 +2740,12 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         try { audioTrack?.stop() } catch (e: Exception) { }
         try { audioTrack?.release() } catch (e: Exception) { }
         audioTrack = null
-        finish()
+        try { MainActivity.reportExitTrace("Main player ($gameTitle): teardown finished.") } catch (e: Exception) { }
     }
 
     override fun onDestroy() {
         finishPlayer()
+        try { MainActivity.reportExitTrace("Main player ($gameTitle): onDestroy ran, route $exitRoute.") } catch (e: Exception) { }
         super.onDestroy()
     }
 
