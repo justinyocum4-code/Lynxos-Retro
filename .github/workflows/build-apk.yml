@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.18'
+        default: '2.1.19'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '80'
+        default: '81'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Games now play on the TV too: every engine has a 32-bit edition for the TV, chosen automatically per device.'
+        default: 'The TV home is cleaned up Lemuroid-style: a Systems screen showing only consoles that have games, a Settings row, and your games inside each console with their cover art.'
 
 jobs:
   build:
