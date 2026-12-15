@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.19'
+        default: '2.1.20'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '81'
+        default: '82'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The TV home is cleaned up Lemuroid-style: a Systems screen showing only consoles that have games, a Settings row, and your games inside each console with their cover art.'
+        default: 'TV polish: the home fits the screen and works smoothly with TalkBack, games fill the TV screen, all spoken announcements are removed, and Nintendo 64 gains a sound report.'
 
 jobs:
   build:
@@ -3395,10 +3395,10 @@ jobs:
                          a 3 GB RAM TV). Without this the page dies
                          silently — permanent blank screen, no
                          recovery, no announcement. Reload the page
-                         and announce it (Toast + TTS via
-                         announceSpoken, so it is visible on the TV
-                         whose TTS has never spoken). Returning true
-                         means we handled the death. */
+                         and announce it (a Toast via announceSpoken
+                         — text only, like every announcement since
+                         v2.1.0; the app speaks nothing itself).
+                         Returning true means we handled the death. */
                       @Override
                       public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                           MainActivity.this.announceSpoken("The page ran out of memory and is reloading. Please wait.");
