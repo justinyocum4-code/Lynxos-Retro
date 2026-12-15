@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.17'
+        default: '2.1.18'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '79'
+        default: '80'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The TV library is rebuilt Lemuroid-style: games in rows by console, focus that never gets lost, and a clean screen with the reports tucked into the menu.'
+        default: 'Games now play on the TV too: every engine has a 32-bit edition for the TV, chosen automatically per device.'
 
 jobs:
   build:
@@ -118,6 +118,48 @@ jobs:
           cp cores/stella2014_libretro_android.so app/src/main/assets/native/stella2014_libretro_android.so
           echo "6f561690772a8fc15d0a3c37d77f6d5fcd407a14969e68e29cd4c6f586bf21b2  app/src/main/assets/native/stella2014_libretro_android.so" | sha256sum -c -
           ls -la app/src/main/assets/native
+
+      - name: Bundle 32-bit cores (armeabi-v7a, for the TV)
+        # v2.1.18: the TV's Android runs 32-bit processes only, and
+        # a 32-bit process cannot load the 64-bit cores above — on
+        # the TV every game died before its first frame (the
+        # players themselves ship for both ABIs; the cores were the
+        # sole fault). All eight cores now also live in this repo
+        # as 32-bit ARM builds under cores/ with _v7a names, copied
+        # here into assets/native-v7a/; the players pick the folder
+        # matching their own process (see coreAbiSuffix in both
+        # player activities). Sourcing note: the arm64 pins are the
+        # November builds, but the buildbot's dated November
+        # armeabi-v7a snapshot folders no longer exist (pruned —
+        # every dated folder 404s), so these v7a builds are the
+        # closest available: the buildbot "latest" armeabi-v7a
+        # nightly retrieved Dec 14, 2026, each verified ELF 32-bit
+        # ARM before check-in. The app-side fixes that tamed the
+        # December arm64 builds (the GX explicit volume answers,
+        # the N64 buffer-geometry presentation, pcsx dynarec off)
+        # are all ABI-independent and apply to these unchanged.
+        # Like the pins above, the build FAILS if any bundled
+        # file's hash is not the pinned one — the files themselves
+        # are checked in, so these hashes can never drift.
+        run: |
+          mkdir -p app/src/main/assets/native-v7a
+          cp cores/fceumm_libretro_android_v7a.so app/src/main/assets/native-v7a/fceumm_libretro_android.so
+          echo "7f0f3c8f5b0f3f2b6ba6721b768d29c0abc758b6c295ac269a88862a371add37  app/src/main/assets/native-v7a/fceumm_libretro_android.so" | sha256sum -c -
+          cp cores/gambatte_libretro_android_v7a.so app/src/main/assets/native-v7a/gambatte_libretro_android.so
+          echo "471e1df869db45237e1495a33df56095c4432887f6e6f91faf8555d67855a76a  app/src/main/assets/native-v7a/gambatte_libretro_android.so" | sha256sum -c -
+          cp cores/snes9x_libretro_android_v7a.so app/src/main/assets/native-v7a/snes9x_libretro_android.so
+          echo "362152298679157f322348e9cbea37f87a0c313a2d59cf787d30e531c3be99a5  app/src/main/assets/native-v7a/snes9x_libretro_android.so" | sha256sum -c -
+          cp cores/mgba_libretro_android_v7a.so app/src/main/assets/native-v7a/mgba_libretro_android.so
+          echo "8d82c88a50f8708dccb9e7e4c22884b9600b462bbd8251435118c2820f90e461  app/src/main/assets/native-v7a/mgba_libretro_android.so" | sha256sum -c -
+          cp cores/genesis_plus_gx_libretro_android_v7a.so app/src/main/assets/native-v7a/genesis_plus_gx_libretro_android.so
+          echo "9c26ef5a81681aa24234c430af647129b79b6930bbaf3380e83240740feac7b1  app/src/main/assets/native-v7a/genesis_plus_gx_libretro_android.so" | sha256sum -c -
+          cp cores/stella2014_libretro_android_v7a.so app/src/main/assets/native-v7a/stella2014_libretro_android.so
+          echo "7d1f0a5ad37c634ed5bcb270f1620e891e8576ff56b2a5272fb3e00604b1716d  app/src/main/assets/native-v7a/stella2014_libretro_android.so" | sha256sum -c -
+          cp cores/pcsx_rearmed_libretro_android_v7a.so app/src/main/assets/native-v7a/pcsx_rearmed_libretro_android.so
+          echo "5cc0b3e63bb66df9d25874b566ec1736a3ba87e4a2a6bdef8bd366a3e6119312  app/src/main/assets/native-v7a/pcsx_rearmed_libretro_android.so" | sha256sum -c -
+          cp cores/parallel_n64_libretro_android_v7a.so app/src/main/assets/native-v7a/parallel_n64_libretro_android.so
+          echo "4de16b45f8418627dce7835cd72c2698fac15bf1abb777d25f89a8b4bbaa7165  app/src/main/assets/native-v7a/parallel_n64_libretro_android.so" | sha256sum -c -
+          ls -la app/src/main/assets/native-v7a
 
       - name: Scaffold Android project
         env:
