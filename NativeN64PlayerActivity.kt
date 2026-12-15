@@ -10,7 +10,6 @@ import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
@@ -30,6 +29,7 @@ import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -179,6 +179,20 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // threads, sampled once a second for the page's audio line.
     private val audioBatchesReceived = AtomicLong(0)
     private val audioFramesReceived = AtomicLong(0)
+    // Sound report peak (v2.1.20): the loudest absolute sample
+    // the core handed over in the current 1-second window —
+    // the same measurement the main player's diag carries.
+    // Batches flowing with peak 0 mean the core itself is
+    // producing digital silence (the Sega fault's signature);
+    // a real peak with nothing heard puts the fault downstream
+    // — queue, drain or track. Folded in onAudioBatch, sampled
+    // and reset by the diag window in the frame loop.
+    private val diagPeakAbs = AtomicInteger(0)
+    // Window-start snapshots of the batch/frame counters, so
+    // the sound report states batches per second and frames
+    // per batch for the window itself, not since load.
+    private var diagBatchesAtWindowStart = 0L
+    private var diagFramesAtWindowStart = 0L
     private var audioUnderrunsTotal = 0L
     private var audioLastUnderrunCount = 0
     private var diagFramesRun = 0L
@@ -216,8 +230,12 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private var backChordUsed = false
     private var gameTitle = "game"
 
-    private var tts: TextToSpeech? = null
-    private var pendingSpeak: String? = null
+    /* v2.1.20: this player makes no speech of its own — its
+     * TextToSpeech engine and every speak() call were removed
+     * at Justin's order (the last speech left in the app).
+     * Outcomes reach the library screen as text through
+     * reportOutcome, and warnings show as Toasts, exactly as
+     * the main player has done since v2.1.0. */
 
     // Which load stage the core thread is in right now. The start
     // watchdog names it, so the next test pinpoints the hang stage
@@ -254,11 +272,13 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {}
     }
 
-    /* F3 (v1.4.7): finishPlayer() stops and shuts down TTS, which
-     * cancels any utterance speak() just queued. Delay the finish so
-     * the spoken "Could not start ..." / "The game stopped" message
-     * actually plays. Posted on mainHandler and cancelled in
-     * finishPlayer(), so it cannot leak the Activity past its end. */
+    /* F3 (v1.4.7): delay the finish so the "Could not start ..."
+     * / "The game stopped" Toast is on screen long enough to be
+     * read before the Activity goes away. (Until v2.1.20 the
+     * delay also let a spoken copy of the message play; the
+     * speech is gone, the Toast remains.) Posted on mainHandler
+     * and cancelled in finishPlayer(), so it cannot leak the
+     * Activity past its end. */
     private val finishPlayerRunnable = Runnable { finishPlayer() }
 
     private fun finishPlayerDelayed() {
@@ -275,16 +295,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // blocking JNI call (nativeInit / nativeLoadCore / nativeLoadGame
     // — a hang is not an exception, so the try/catch never fires).
     // The UI thread is not blocked by that hang, so this still fires.
-    // The finish is delayed 5 s after the spoken warning and guarded
-    // on running still being false: finishPlayer stops and shuts
-    // down TTS, so finishing immediately would cut the warning off
-    // before it is heard, and a game that starts in those 5 s must
-    // not be killed. The warning names the load stage the thread is
+    // The finish is delayed 5 s after the warning and guarded on
+    // running still being false, so the warning Toast gets its
+    // screen time and a game that starts in those 5 s is not
+    // killed. The warning names the load stage the thread is
     // stuck in, and the delayed finish reports it back to the page
-    // (the player's own speech may be silent on the TV).
+    // as text on the library screen.
     private val startWatchdog = Runnable {
         if (!running.get()) {
-            speakAndToast("The Nintendo 64 game is taking too long to start. Still waiting: $loadStage.")
+            showToast("The Nintendo 64 game is taking too long to start. Still waiting: $loadStage.")
             mainHandler.postDelayed({
                 if (!running.get()) {
                     reportOutcome("hang", "Still waiting: $loadStage.", hard = true)
@@ -309,7 +328,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                     "No video frames from the game."
                 else
                     "The game screen is not ready."
-                speakAndToast("The Nintendo 64 game is running but no picture has been drawn yet. $reason")
+                showToast("The Nintendo 64 game is running but no picture has been drawn yet. $reason")
                 reportOutcome("novideo", reason, hard = false)
                 Log.w(TAG, "video check: callbacks=$callbacks presented=$presented")
             } else {
@@ -318,22 +337,22 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Speak AND show a Toast: the TV's own text-to-speech may be
-     * silent, so speech alone can vanish unheard. TalkBack reads
-     * Toasts aloud, so the Toast is the channel that still works. */
-    private fun speakAndToast(text: String) {
-        speak(text)
+    /** Show a warning as a Toast. Until v2.1.20 this also spoke
+     * the text through the player's own TextToSpeech; the speech
+     * is removed at Justin's order, and the Toast (which TalkBack
+     * reads) plus the outcome line on the library screen carry
+     * the same words as text. */
+    private fun showToast(text: String) {
         runOnUiThread {
             try { Toast.makeText(this, text, Toast.LENGTH_LONG).show() } catch (e: Exception) { }
         }
     }
 
     /** Report this player's outcome back to MainActivity so the page
-     * can announce it through TalkBack when the player closes (the
-     * player's own speech may be silent on the TV). Soft outcomes
-     * (the video warning) only stick when nothing is set yet; hard
-     * ones (failures, stops, hangs) overwrite. MainActivity owns
-     * the rule; this just forwards. */
+     * can show it as text on the library screen when the player
+     * closes. Soft outcomes (the video warning) only stick when
+     * nothing is set yet; hard ones (failures, stops, hangs)
+     * overwrite. MainActivity owns the rule; this just forwards. */
     private fun reportOutcome(kind: String, reason: String, hard: Boolean) {
         try { MainActivity.reportPlayerOutcome("n64", kind, reason, hard) } catch (e: Exception) {
             Log.w(TAG, "report outcome failed", e)
@@ -365,6 +384,18 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     fun onAudioBatch(samples: ShortArray, frames: Int) {
         audioBatchesReceived.incrementAndGet()
         audioFramesReceived.addAndGet(frames.toLong())
+        // v2.1.20: fold this batch's loudest sample into the
+        // sound report's peak (see diagPeakAbs) — the same scan
+        // the main player runs on its batches. ~1,500 shorts a
+        // batch; a plain scan is cheap next to the queue offer.
+        var peak = 0
+        val n = minOf(frames * 2, samples.size)
+        for (i in 0 until n) {
+            val v = samples[i].toInt()
+            val a = if (v < 0) -v else v
+            if (a > peak) peak = a
+        }
+        if (peak > 0) diagPeakAbs.accumulateAndGet(peak) { a, b -> maxOf(a, b) }
         synchronized(audioLock) {
             while (audioQueue.size >= AUDIO_QUEUE_MAX_BATCHES) audioQueue.removeFirst()
             audioQueue.addLast(samples)
@@ -422,7 +453,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         synchronized(audioLock) { audioQueue.clear() }
     }
 
-    /** Forwards one audio-diagnostics line to the page (same
+    /** Forwards one sound-report line to the page (same
      * prefs-backed pattern as the Last-game line); MainActivity owns
      * the storage, this just forwards. */
     private fun reportAudioDiag(text: String) {
@@ -545,7 +576,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         val processArch = System.getProperty("os.arch") ?: ""
         if (!processArch.startsWith("arm") && !processArch.contains("aarch64")) {
             Toast.makeText(this, "This device can't run Nintendo 64 games.", Toast.LENGTH_LONG).show()
-            speak("This device can't run Nintendo 64 games.")
             finish()
             return
         }
@@ -584,16 +614,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         setContentView(root)
         addTouchOverlay(root)
 
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.US
-                pendingSpeak?.let { text ->
-                    pendingSpeak = null
-                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                }
-            }
-        }
-
         // The core thread does everything: load, run the frame loop,
         // and close the bridge when it ends. The EGL context lives on
         // this thread, so cleanup must happen here too. Each step
@@ -631,7 +651,11 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 val fps = nativeGetFps().let { if (it > 0) it else 60.0 }
                 val sampleRate = nativeGetSampleRate().let { if (it > 0) it.toInt() else 44100 }
                 runOnUiThread { startAudio(sampleRate) }
-                speak("Now playing $gameTitle, Nintendo 64. " + controlSummary())
+                // v2.1.20: the spoken "Now playing ... " plus
+                // control-directions summary that played here is
+                // removed at Justin's order — no speech at all.
+                // The launch is already on the library screen as
+                // text (the page's Loading / Last-game lines).
                 running.set(true)
                 setLoadStage("running")
                 mainHandler.removeCallbacks(startWatchdog)
@@ -659,7 +683,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                         runOnUiThread {
                             if (reason.isNotEmpty()) {
                                 Toast.makeText(this, "The game stopped. $reason", Toast.LENGTH_LONG).show()
-                                speak("The game stopped. $reason")
                             }
                             finishPlayerDelayed()
                         }
@@ -667,11 +690,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                     }
                     val runEndNanos = System.nanoTime()
                     runFrameNanosTotal += runEndNanos - t0
-                    // Diagnostics once a second (v1.4.11): actual
-                    // frame rate, underrun count, average batch
-                    // size — the numbers that prove whether the
-                    // static is the core running slow. The line
-                    // goes to the page (and logcat), never spoken.
+                    // Diagnostics once a second (v1.4.11;
+                    // reshaped as the sound report in v2.1.20):
+                    // actual frame rate, audio batches a second,
+                    // frames per batch, sample rate, the window's
+                    // peak sample and the underrun total — the
+                    // numbers that pin a silent or static fault to
+                    // the core or to the path downstream of it.
+                    // The line goes to the page's Reports screen
+                    // (and logcat), never spoken.
                     diagFramesRun++
                     val nowNanos = System.nanoTime()
                     if (nowNanos - diagWindowStartNanos >= 1_000_000_000L) {
@@ -687,13 +714,19 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                             audioLastUnderrunCount = cur
                         } catch (e: Exception) {
                         }
-                        val batches = audioBatchesReceived.get()
-                        val frames = audioFramesReceived.get()
-                        val avgBatch = if (batches > 0) (frames / batches).toInt() else 0
+                        val batchesNow = audioBatchesReceived.get()
+                        val framesNow = audioFramesReceived.get()
+                        val windowBatches = batchesNow - diagBatchesAtWindowStart
+                        val windowFrames = framesNow - diagFramesAtWindowStart
+                        diagBatchesAtWindowStart = batchesNow
+                        diagFramesAtWindowStart = framesNow
+                        val batchesPerSec = (windowBatches / elapsedSec).toInt()
+                        val avgBatch = if (windowBatches > 0) (windowFrames / windowBatches).toInt() else 0
+                        val peakAbs = diagPeakAbs.getAndSet(0)
                         val avgRunMs = if (diagFramesRun > 0) runFrameNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
                         val avgRestMs = if (diagFramesRun > 0) restNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
-                        val diag = "$gameTitle audio: $actualFps frames a second, $audioUnderrunsTotal underruns, $avgBatch frames per batch, $currentAudioRate Hz, run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms"
-                        Log.i(TAG, "audio diag: $diag")
+                        val diag = "Nintendo 64 sound report: $gameTitle, $actualFps frames a second, $batchesPerSec audio batches a second, $avgBatch frames per batch, $currentAudioRate Hz, peak=$peakAbs, $audioUnderrunsTotal underruns."
+                        Log.i(TAG, "audio diag: $diag run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms")
                         reportAudioDiag(diag)
                         diagFramesRun = 0
                         runFrameNanosTotal = 0
@@ -739,13 +772,12 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             } catch (e: Throwable) {
                 Log.e(TAG, "Could not start $gameTitle", e)
                 val reason = lastErrorOr(e.message ?: "Could not start $gameTitle.")
-                // The reason also goes back to the page: the
-                // player's own speech may be silent on the TV, and
-                // the Toast carries the full text for the same reason.
+                // The reason also goes back to the page as text
+                // on the library screen, and the Toast carries
+                // the full text here.
                 reportOutcome("failed", reason, hard = true)
                 runOnUiThread {
                     Toast.makeText(this, "Could not start $gameTitle. $reason", Toast.LENGTH_LONG).show()
-                    speak("Could not start $gameTitle. $reason")
                     finishPlayerDelayed()
                 }
             } finally {
@@ -767,30 +799,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
             fallback
         }
-    }
-
-    private fun controlSummary(): String {
-        val base = "Hold the remote sideways, top to the left. " +
-            "The D-pad is the control stick, channel up is A, channel down is B. " +
-            "Tap OK for Start. Tap Back for Z. Hold Back and press the D-pad for the C buttons, " +
-            "channel up for L, channel down for R. " +
-            "Hold Back alone for half a second to leave."
-        return if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) {
-            base + " On this tablet there are also touch buttons on the screen: D-pad bottom left, A and B bottom right, C buttons above them."
-        } else base
-    }
-
-    private fun speak(text: String) {
-        val t = tts
-        if (t != null) {
-            try {
-                t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "native-start")
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "speak failed", e)
-            }
-        }
-        pendingSpeak = text
     }
 
     /** Load the game on the Parallel core (v2.1.11: the only N64
@@ -1383,15 +1391,6 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: Exception) {
         }
         audioTrack = null
-        try {
-            tts?.stop()
-        } catch (e: Exception) {
-        }
-        try {
-            tts?.shutdown()
-        } catch (e: Exception) {
-        }
-        tts = null
         finish()
     }
 
