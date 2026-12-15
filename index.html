@@ -90,9 +90,18 @@
   /* v2.1.19: the TV games view is one console's cards in a
      grid (the v2.1.17 all-consoles rows are gone). */
   body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 224px); gap: 20px; justify-content: start; padding: 12px 4px; }
-  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 120ms ease; }
+  /* v2.1.32: off-screen TV cards skip painting entirely
+     (content-visibility: auto) so scrolling the grid costs
+     the TV far less redraw work. The placeholder height
+     matches the real card: 210 cover + 10 margin + 35 title
+     line + 23 meta line + 34 tag line + 28 padding + 2
+     border = 342px; the 'auto' keyword makes the browser
+     remember each card's true height after its first render
+     (two-line titles, note lines), so the placeholder only
+     ever sizes a card nobody has scrolled to yet. */
+  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 120ms ease; content-visibility: auto; contain-intrinsic-size: auto 342px; }
   body.tv .game-options { min-height: 56px; font-size: 21px; }
-  body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
+  body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
   body.tv .game-title { font-size: 24px; }
   body.tv .game-meta { font-size: 19px; }
   body.tv .game-tag { font-size: 17px; }
@@ -125,7 +134,7 @@
      a seventh console. */
   body.tv .tv-tile-cell { flex: 0 0 auto; width: calc((100% - 90px) / 6); max-width: 232px; min-width: 112px; }
   body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 128px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 120ms ease; }
-  body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 0 34px rgba(245, 197, 24, 0.55), 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
+  body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 0 16px rgba(245, 197, 24, 0.45), 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
   body.tv .tv-tile-glyph svg { display: block; width: 104px; height: 73px; }
   body.tv .tv-tile-name { font-size: 22px; font-weight: bold; color: #F2F2F2; margin: 10px 0 2px 0; }
   body.tv .tv-tile-count { font-size: 18px; color: #B8B8BE; margin: 0; }
@@ -1379,7 +1388,7 @@
     else next = controls[idx - 1] || null;
     if (next) {
       next.focus();
-      try { next.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+      try { next.scrollIntoView({ block: 'nearest', behavior: IS_TV ? 'smooth' : 'auto' }); } catch (e) {}
     }
   }
 
@@ -1481,7 +1490,14 @@
   // screen — a sideways-scrolling row scrolls to it and the
   // page scrolls it into view.
   function scrollCardIntoView(el) {
-    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+    // v2.1.32: on TV the scroll glides (behavior 'smooth') so
+    // focus moves read as motion instead of jump cuts; on
+    // handheld the options are exactly what they have always
+    // been (instant scroll).
+    try {
+      if (IS_TV) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      else el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
     catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
   }
 
