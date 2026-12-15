@@ -30,6 +30,8 @@ import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -127,6 +129,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         private const val CMD_SAVE = 1
         private const val CMD_LOAD = 2
         private const val CMD_RESET = 3
+        // Save slots per game (v2.1.27): four, in the menu's
+        // slot list. Slot 1 keeps the pre-slots file name, so a
+        // save made before slots existed IS slot 1 — nothing to
+        // migrate, nothing lost.
+        private const val SAVE_SLOTS = 4
+        // Menu Exit safety net (v2.1.27): how long after an Exit
+        // choice the player checks whether it is still in front
+        // and finishes itself if so. See exitFromMenu.
+        private const val EXIT_SAFETY_NET_MS = 2500L
         // Gamepad right stick past this deflection presses the
         // matching C button; the left trigger axis past this
         // presses Z (v2.1.23).
@@ -328,9 +339,18 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // The pending menu core command (CMD_*), set on the UI
     // thread, consumed on the core thread.
     private val pendingCoreCommand = AtomicInteger(CMD_NONE)
+    // The save slot a queued Save/Load command applies to
+    // (v2.1.27), set with the command on the UI thread.
+    @Volatile
+    private var pendingSlot = 1
     private var menuPanel: LinearLayout? = null
+    private var menuBox: LinearLayout? = null
     private var menuStatusView: TextView? = null
     private val menuButtons = mutableListOf<Button>()
+    // What each visible menu button does, parallel to
+    // menuButtons; rebuilt with it whenever the menu switches
+    // between its main list and the save-slot list (v2.1.27).
+    private val menuActions = mutableListOf<() -> Unit>()
     private var menuFocusIndex = 0
     // The latest menu outcome ("Saved ...", "No saved game
     // yet ..."), kept so it can be shown again in the menu and
@@ -1584,6 +1604,26 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             code == KeyEvent.KEYCODE_MUTE) {
             return super.dispatchKeyEvent(event)
         }
+        // Chord-flag hygiene (v2.1.27): while the menu is open,
+        // EVERY key lands here — including the RELEASE of the
+        // very Select or Start press that opened the menu.
+        // Before this, those releases were swallowed and the
+        // held flags they should have cleared stayed set
+        // forever: the next lone Start press then found
+        // padSelectHeld still true and "completed the chord",
+        // opening the menu instead of pressing Start in the
+        // game (and the key-check line called it a chord).
+        // Releases are tracked here too, so a flag means a
+        // button is physically down right now, nothing more.
+        if (event.action == KeyEvent.ACTION_UP) {
+            when (code) {
+                KeyEvent.KEYCODE_BUTTON_START -> padStartHeld = false
+                KeyEvent.KEYCODE_BUTTON_SELECT -> padSelectHeld = false
+                KeyEvent.KEYCODE_BACK ->
+                    if (isGamepadSourced(event)) padSelectHeld = false
+            }
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val pad = isGamepad(event) || GAMEPAD_BUTTON_CODES.contains(code)
             when {
@@ -1664,37 +1704,126 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         panel.addView(status)
         menuStatusView = status
 
-        val labels = listOf("Resume game", "Save game", "Load game",
-            "Restart game", "Exit game")
-        for ((index, label) in labels.withIndex()) {
-            val b = Button(this)
-            b.text = label
-            b.contentDescription = label
-            b.textSize = 21f
-            b.isFocusable = true
-            b.isClickable = true
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(60))
-            lp.topMargin = dp(6)
-            b.layoutParams = lp
-            setMenuButtonVisual(b, false)
-            b.setOnFocusChangeListener { v, hasFocus ->
-                if (hasFocus) {
-                    val i = menuButtons.indexOfFirst { it === v }
-                    if (i >= 0) {
-                        menuFocusIndex = i
-                        for (other in menuButtons) {
-                            setMenuButtonVisual(other, other === v)
-                        }
+        // The buttons live in their own box so the menu can
+        // swap its list — main items, or the save-slot list
+        // (v2.1.27) — without rebuilding the panel.
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT)
+        panel.addView(box)
+        menuBox = box
+        showMainMenuItems()
+        menuPanel = panel
+        root.addView(panel)
+    }
+
+    /** One menu button, wired the same way whichever list it
+     * belongs to: focus paints it gold and moves the menu's
+     * focus index to it; a click runs the action registered
+     * for its position in the CURRENT list. */
+    private fun makeMenuButton(label: String): Button {
+        val b = Button(this)
+        b.text = label
+        b.contentDescription = label
+        b.textSize = 21f
+        b.isFocusable = true
+        b.isClickable = true
+        val lp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(60))
+        lp.topMargin = dp(6)
+        b.layoutParams = lp
+        setMenuButtonVisual(b, false)
+        b.setOnFocusChangeListener { v, hasFocus ->
+            if (hasFocus) {
+                val i = menuButtons.indexOfFirst { it === v }
+                if (i >= 0) {
+                    menuFocusIndex = i
+                    for (other in menuButtons) {
+                        setMenuButtonVisual(other, other === v)
                     }
                 }
             }
-            b.setOnClickListener { onMenuItem(index) }
-            menuButtons.add(b)
-            panel.addView(b)
         }
-        menuPanel = panel
-        root.addView(panel)
+        b.setOnClickListener { v ->
+            val i = menuButtons.indexOfFirst { it === v }
+            if (i >= 0) menuActions.getOrNull(i)?.invoke()
+        }
+        return b
+    }
+
+    /** Rebuilds the menu's button list from labels + actions
+     * and lands focus on the first item. */
+    private fun setMenuItems(items: List<Pair<String, () -> Unit>>) {
+        val box = menuBox ?: return
+        box.removeAllViews()
+        menuButtons.clear()
+        menuActions.clear()
+        for ((label, action) in items) {
+            val b = makeMenuButton(label)
+            menuButtons.add(b)
+            menuActions.add(action)
+            box.addView(b)
+        }
+        focusMenuItem(0)
+    }
+
+    /** The menu's main list — the five actions as they were,
+     * with Save and Load now leading to the slot list first. */
+    private fun showMainMenuItems() {
+        setMenuItems(listOf(
+            "Resume game" to { closeMenu() },
+            "Save game" to { showSlotMenuItems(forSave = true) },
+            "Load game" to { showSlotMenuItems(forSave = false) },
+            "Restart game" to {
+                setMenuStatus("Restarting...")
+                queueCoreCommand(CMD_RESET, 1)
+            },
+            "Exit game" to { exitFromMenu() }
+        ))
+    }
+
+    /** The save-slot list (v2.1.27): four slots, each labelled
+     * with its save's date and time or "Empty", plus a way
+     * back. Saving to a slot overwrites it; loading an empty
+     * slot just says so. */
+    private fun showSlotMenuItems(forSave: Boolean) {
+        val items = mutableListOf<Pair<String, () -> Unit>>()
+        for (slot in 1..SAVE_SLOTS) {
+            val s = slot
+            items.add(slotLabel(s) to {
+                if (forSave) {
+                    setMenuStatus("Saving...")
+                    queueCoreCommand(CMD_SAVE, s)
+                } else if (!stateFileForSlot(s).exists()) {
+                    val text = "Slot $s is empty for $gameTitle."
+                    lastMenuOutcome = text
+                    reportMenuOutcome(text)
+                    setMenuStatus(text)
+                } else {
+                    setMenuStatus("Loading the saved game...")
+                    queueCoreCommand(CMD_LOAD, s)
+                }
+            })
+        }
+        items.add("Back to menu" to { showMainMenuItems() })
+        setMenuItems(items)
+        setMenuStatus(
+            if (forSave) "Save to which slot?" else "Load from which slot?")
+    }
+
+    /** One slot's menu label: its number and, when it holds a
+     * save, when that save was made. */
+    private fun slotLabel(slot: Int): String {
+        val f = stateFileForSlot(slot)
+        if (!f.exists()) return "Slot $slot — Empty"
+        val whenText = try {
+            SimpleDateFormat("MMM d, h:mm a", Locale.US).format(Date(f.lastModified()))
+        } catch (e: Exception) {
+            ""
+        }
+        return if (whenText.isNotEmpty()) "Slot $slot — $whenText" else "Slot $slot"
     }
 
     private fun setMenuButtonVisual(b: Button, focused: Boolean) {
@@ -1737,10 +1866,18 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun openMenu() {
         if (menuOpen || closed.get() || !running.get()) return
         releaseAllGameInput()
+        // The presses that opened the menu are spent (v2.1.27):
+        // the Start/Select held flags clear here, so a release
+        // the menu is about to swallow can never leave one set
+        // — the stuck flag that later let Start ALONE reopen
+        // the menu as a phantom "chord" (see handleMenuKey).
+        padStartHeld = false
+        padSelectHeld = false
         menuOpen = true
         synchronized(pauseLock) { pauseLock.notifyAll() }
         try { audioTrack?.pause() } catch (e: Exception) { }
         menuHatY = 0
+        showMainMenuItems()
         setMenuStatus(lastMenuOutcome)
         menuPanel?.visibility = View.VISIBLE
         focusMenuItem(0)
@@ -1750,6 +1887,9 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun closeMenu() {
         if (!menuOpen) return
         menuOpen = false
+        // Same spent-press rule as openMenu (v2.1.27).
+        padStartHeld = false
+        padSelectHeld = false
         synchronized(pauseLock) { pauseLock.notifyAll() }
         menuPanel?.visibility = View.GONE
         menuHatY = 0
@@ -1758,50 +1898,54 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun onMenuItem(index: Int) {
-        when (index) {
-            0 -> closeMenu()
-            1 -> {
-                setMenuStatus("Saving...")
-                queueCoreCommand(CMD_SAVE)
-            }
-            2 -> {
-                if (!stateFile().exists()) {
-                    val text = "No saved game yet for $gameTitle."
-                    lastMenuOutcome = text
-                    reportMenuOutcome(text)
-                    setMenuStatus(text)
-                } else {
-                    setMenuStatus("Loading the saved game...")
-                    queueCoreCommand(CMD_LOAD)
-                }
-            }
-            3 -> {
-                setMenuStatus("Restarting...")
-                queueCoreCommand(CMD_RESET)
-            }
-            4 -> {
-                closeMenu()
-                finishPlayer()
-            }
-        }
+    /** Exit game, chosen in the menu (v2.1.27 hardening). The
+     * outcome is recorded first, so the library screen says
+     * the game was exited on purpose whatever happens next.
+     * The finish itself is posted as a fresh main-loop task —
+     * the same shape as the remote's hold-Back exit, which
+     * works — instead of running inside this click's dispatch
+     * stack, and a safety net follows it: if the player is
+     * still in front a few seconds later, it finishes itself
+     * directly. finish() on an activity that is already
+     * finishing is a no-op, and onDestroy's finishPlayer call
+     * runs whatever teardown remains, so the net can only
+     * ever complete an exit, never double one. (On device, an
+     * exit chosen in the menu once left the player sitting on
+     * a black screen — core stopped, activity in front — until
+     * a remote Back closed it; every step of the old inline
+     * chain verified sound in the shipped code, so the exit
+     * no longer depends on that one chain alone.) */
+    private fun exitFromMenu() {
+        val text = "Exited $gameTitle."
+        lastMenuOutcome = text
+        reportMenuOutcome(text)
+        closeMenu()
+        mainHandler.post { finishPlayer() }
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) finish()
+        }, EXIT_SAFETY_NET_MS)
     }
 
-    private fun queueCoreCommand(cmd: Int) {
+    private fun queueCoreCommand(cmd: Int, slot: Int) {
+        pendingSlot = slot
         pendingCoreCommand.set(cmd)
         synchronized(pauseLock) { pauseLock.notifyAll() }
     }
 
-    /** The one save-state file for the current game: in the
+    /** One save-state file for the current game: in the
      * app's files dir, named from the game's title plus a
      * hash of its full path, so two games with the same title
-     * in different folders never share a state. */
-    private fun stateFile(): File {
+     * in different folders never share a state. Slot 1
+     * (v2.1.27) keeps the original unsuffixed name — the save
+     * made before slots existed is slot 1, untouched — and
+     * slots 2 to 4 carry a "_slot<n>" suffix. */
+    private fun stateFileForSlot(slot: Int): File {
         val dir = File(filesDir, "n64-states").apply { mkdirs() }
         val safe = gameTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_')
             .ifEmpty { "game" }
         val key = Integer.toHexString(gameFilePath.hashCode())
-        return File(dir, safe + "_" + key + ".state")
+        val suffix = if (slot <= 1) "" else "_slot$slot"
+        return File(dir, safe + "_" + key + suffix + ".state")
     }
 
     /** Runs one menu command. CORE THREAD ONLY — called from
@@ -1814,11 +1958,12 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         try {
             when (cmd) {
                 CMD_SAVE -> {
+                    val slot = pendingSlot
                     val bytes = try { nativeSerialize() } catch (e: Throwable) { null }
                     val text = if (bytes != null && bytes.isNotEmpty()) {
                         try {
-                            stateFile().writeBytes(bytes)
-                            "Saved $gameTitle."
+                            stateFileForSlot(slot).writeBytes(bytes)
+                            "Saved $gameTitle in slot $slot."
                         } catch (e: Exception) {
                             "Could not save $gameTitle."
                         }
@@ -1828,14 +1973,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                     menuCommandDone(text)
                 }
                 CMD_LOAD -> {
-                    val f = stateFile()
+                    val slot = pendingSlot
+                    val f = stateFileForSlot(slot)
                     val text = if (!f.exists()) {
-                        "No saved game yet for $gameTitle."
+                        "Slot $slot is empty for $gameTitle."
                     } else {
                         val bytes = try { f.readBytes() } catch (e: Exception) { null }
                         val ok = bytes != null && bytes.isNotEmpty() &&
                             try { nativeUnserialize(bytes) } catch (e: Throwable) { false }
-                        if (ok) "Loaded the saved game for $gameTitle."
+                        if (ok) "Loaded the saved game for $gameTitle from slot $slot."
                         else "Could not load the saved game for $gameTitle."
                     }
                     menuCommandDone(text)
@@ -1853,7 +1999,14 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun menuCommandDone(text: String) {
         lastMenuOutcome = text
         reportMenuOutcome(text)
-        runOnUiThread { if (menuOpen) setMenuStatus(text) }
+        runOnUiThread {
+            if (menuOpen) {
+                // Back to the main list after a slot action
+                // (v2.1.27), with the outcome as the status.
+                showMainMenuItems()
+                setMenuStatus(text)
+            }
+        }
     }
 
     /** Persist a menu outcome for the library screen, via
