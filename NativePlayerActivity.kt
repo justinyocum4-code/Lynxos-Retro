@@ -1,7 +1,10 @@
 package com.lynxosretro.app
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -199,6 +202,11 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     // sends it); "psx" is the fallback for an old launch with no
     // extra, which is also the old player's only behaviour.
     private var gameSystem = "psx"
+    // v2.1.20: set in onCreate by the same UiModeManager check
+    // MainActivity runs. On a TV, drawFrame stretches the game
+    // picture to fill the whole screen; handheld keeps the
+    // game's own proportions.
+    private var isTvDevice = false
 
     /** Plain-language system name for spoken lines. */
     private fun systemLabel(): String = when (gameSystem) {
@@ -877,6 +885,15 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // TV detection (v2.1.20): the same UiModeManager check
+        // MainActivity runs in its onCreate.
+        try {
+            val um = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            isTvDevice = um != null &&
+                um.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        } catch (e: Exception) {
+            isTvDevice = false
+        }
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
         surfaceView = SurfaceView(this)
@@ -1256,13 +1273,24 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             canvas.drawColor(Color.BLACK)
             val sw = canvas.width.toFloat()
             val sh = canvas.height.toFloat()
-            val scale = minOf(sw / bmp.width, sh / bmp.height)
-            val dw = bmp.width * scale
-            val dh = bmp.height * scale
-            val dx = (sw - dw) / 2f
-            val dy = (sh - dh) / 2f
-            canvas.drawBitmap(bmp, null,
-                Rect(dx.toInt(), dy.toInt(), (dx + dw).toInt(), (dy + dh).toInt()), paint)
+            if (isTvDevice) {
+                // v2.1.20 (TV only): fill the whole screen. The
+                // aspect fit below leaves a 4:3 game as a box in
+                // the middle of the 16:9 TV with black bars —
+                // Justin asked for the picture stretched to the
+                // TV's full rectangle instead. Handheld keeps the
+                // fit, unchanged.
+                canvas.drawBitmap(bmp, null,
+                    Rect(0, 0, sw.toInt(), sh.toInt()), paint)
+            } else {
+                val scale = minOf(sw / bmp.width, sh / bmp.height)
+                val dw = bmp.width * scale
+                val dh = bmp.height * scale
+                val dx = (sw - dw) / 2f
+                val dy = (sh - dh) / 2f
+                canvas.drawBitmap(bmp, null,
+                    Rect(dx.toInt(), dy.toInt(), (dx + dw).toInt(), (dy + dh).toInt()), paint)
+            }
         } finally {
             // The surface can die mid-draw (activity finishing);
             // a failing unlock must not kill the video thread.
