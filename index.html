@@ -40,8 +40,8 @@
      v1.5.0 page): dark cards in the current library look, the
      record text near-white and copyable; the crash record
      keeps its line breaks and scrolls past a cap. */
-  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
-  #lastPlayerClose, #ps1AudioDiag, #n64ScreenReport { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
+  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap, #n64AudioDiagWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #lastPlayerClose, #ps1AudioDiag, #n64ScreenReport, #n64AudioDiag { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
   #lastN64Crash, #lastMainCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   #gameList li { display: flex; flex-direction: column; }
@@ -84,11 +84,11 @@
   body.tv h2 { font-size: 38px; }
   body.tv button { font-size: 28px; min-height: 76px; padding: 16px 28px; }
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
-  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport { font-size: 22px; }
+  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport, body.tv #n64AudioDiag { font-size: 22px; }
   body.tv { background: #1A1A1E; }
   /* v2.1.19: the TV games view is one console's cards in a
      grid (the v2.1.17 all-consoles rows are gone). */
-  body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 232px); gap: 20px; justify-content: start; }
+  body.tv #gameList { display: grid; grid-template-columns: repeat(auto-fill, 224px); gap: 20px; justify-content: start; padding: 12px 4px; }
   body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 120ms ease; }
   body.tv .game-options { min-height: 56px; font-size: 21px; }
   body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
@@ -112,13 +112,22 @@
   body.tv #libraryScreen.tv-view-games #tvHome { display: none; }
   body.tv #gameCount { display: none; }
   body.tv .tv-home-heading { font-size: 30px; margin: 24px 0 4px 0; }
-  body.tv #tvSystemRow, body.tv #tvSettingsRow { list-style: none; margin: 0; padding: 16px 8px; display: flex; flex-direction: row; gap: 22px; overflow-x: auto; }
-  body.tv .tv-tile-cell { flex: 0 0 auto; width: 204px; }
-  body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 148px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 120ms ease; }
+  body.tv #tvSystemRow, body.tv #tvSettingsRow { list-style: none; margin: 0; padding: 16px 8px; display: flex; flex-direction: row; gap: 18px; overflow-x: auto; }
+  /* v2.1.20 fit: a cell is one sixth of the row's visible
+     width (minus the five gaps), capped for very wide
+     viewports. The TV WebView lays out at the display's CSS
+     width (1080p at TV density is ~960 CSS px), where the old
+     fixed 204px tiles fit barely three across and marched the
+     rest off the right edge — Nintendo 64's tile included.
+     Six across now always fit, all five Settings tiles fit,
+     and sideways scrolling remains only as the fallback for
+     a seventh console. */
+  body.tv .tv-tile-cell { flex: 0 0 auto; width: calc((100% - 90px) / 6); max-width: 232px; min-width: 112px; }
+  body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 128px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 120ms ease; }
   body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 0 34px rgba(245, 197, 24, 0.55), 0 12px 36px rgba(0, 0, 0, 0.7); position: relative; z-index: 2; }
-  body.tv .tv-tile-glyph svg { display: block; width: 124px; height: 87px; }
-  body.tv .tv-tile-name { font-size: 24px; font-weight: bold; color: #F2F2F2; margin: 10px 0 2px 0; }
-  body.tv .tv-tile-count { font-size: 19px; color: #B8B8BE; margin: 0; }
+  body.tv .tv-tile-glyph svg { display: block; width: 104px; height: 73px; }
+  body.tv .tv-tile-name { font-size: 22px; font-weight: bold; color: #F2F2F2; margin: 10px 0 2px 0; }
+  body.tv .tv-tile-count { font-size: 18px; color: #B8B8BE; margin: 0; }
   /* The remote button-code test line never shows on TV. */
   body.tv #keyTest { display: none; }
   body.tv #tvReportsScreen { max-width: 1200px; }
@@ -174,6 +183,10 @@
     <div id="n64ScreenReportWrap" hidden>
       <p id="n64ScreenReport" role="status"></p>
       <button type="button" id="dismissN64ScreenBtn">Dismiss</button>
+    </div>
+    <div id="n64AudioDiagWrap" hidden>
+      <p id="n64AudioDiag" role="status"></p>
+      <button type="button" id="dismissN64AudioDiagBtn">Dismiss</button>
     </div>
     <!-- TV home (v2.1.19): on TV the library opens here — a
          Systems row with one tile per console that has games,
@@ -378,27 +391,12 @@
   // Called by the Android app to speak a short message (run latch on/off).
   window.__announce = function (text) { announce(text); };
 
-  // Spoken button summary for the system that just started, so the
-  // controls are always announced (the remote has no labels to read).
-  function controlSummary(system) {
-    var base = 'Hold the remote sideways, top to the left. ';
-    if (system === 'snes') {
-      return base + 'Channel up is A, channel down is B. Tap OK for Start. Tap Back to roll. Hold Back and press OK for Y, channel up for L, channel down for R. Hold Back alone for half a second to leave.';
-    }
-    if (system === 'gba') {
-      return base + 'Channel up is A, channel down is B. Tap OK for Start. Hold Back and press channel up for L, channel down for R. Hold Back alone for half a second to leave.';
-    }
-    if (system === 'segaMD' || system === 'segaMS' || system === 'segaGG') {
-      return base + 'Channel up is A, channel down is B, tap Back is C. Tap OK for Start. Hold Back alone for half a second to leave.';
-    }
-    if (system === 'psx') {
-      return base + 'Channel up is Cross, channel down is Circle. Tap OK for Start. Tap Back is Triangle. Hold Back and press OK for Square, channel up for L1, channel down for R1. Hold Back alone for half a second to leave.';
-    }
-    if (system === 'n64') {
-      return base + 'The D-pad is the control stick, channel up is A, channel down is B. Tap OK for Start. Tap Back for Z. Hold Back and press the D-pad for the C buttons, channel up for L, channel down for R. Hold Back alone for half a second to leave.';
-    }
-    return base + 'Channel up is A, channel down is B. Tap OK for Start. Hold Back alone for half a second to leave. Double tap channel down to hold run on or off.';
-  }
+  // v2.1.20: the spoken control summary that used to be
+  // appended to every game-start announcement is removed
+  // outright at Justin's order — no control directions
+  // are announced anymore, on any screen. The start and
+  // outcome announcements themselves stay, as text.
+
   function setStatus(el, text, kind) {
     el.textContent = text;
     el.className = kind || '';
@@ -627,6 +625,7 @@
       refreshLastMainCrash();
       refreshPs1AudioDiag();
       refreshN64ScreenReport();
+      refreshN64AudioDiag();
       // v2.1.19 (TV only): coming back to the library from
       // another screen must not strand focus on that screen's
       // controls — land it on the library's own.
@@ -824,6 +823,47 @@
       }
     } catch (e) {}
     var el = $('n64ScreenReport'), wrap = $('n64ScreenReportWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Nintendo 64 sound report (v2.1.20): the N64 player's
+  // per-second sound measurement — frame rate, audio batches
+  // a second, frames per batch, sample rate, and the peak
+  // sample — stored by the native side on the same
+  // prefs-backed pattern as the screen report above and
+  // shown as stored, with the same Dismiss. The peak is the
+  // discriminator the Sega silence taught us: batches flowing
+  // with peak 0 mean the core itself is producing digital
+  // silence; a real peak with nothing heard puts the fault
+  // downstream, in the queue, drain or track. Like the other
+  // diag lines it is NOT cleared when a game starts (the next
+  // N64 launch overwrites it as it runs).
+  function refreshN64AudioDiag() {
+    try {
+      var el = $('n64AudioDiag'), wrap = $('n64AudioDiagWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastN64AudioDiag) {
+        record = window.LynxosRetro.getLastN64AudioDiag() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearN64AudioDiag() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastN64AudioDiag) {
+        window.LynxosRetro.clearLastN64AudioDiag();
+      }
+    } catch (e) {}
+    var el = $('n64AudioDiag'), wrap = $('n64AudioDiagWrap');
     if (el) el.textContent = '';
     if (wrap) wrap.hidden = true;
   }
@@ -1048,7 +1088,7 @@
     if (!IS_TV) return;
     var home = $('tvReportsHome');
     if (!home) return;
-    ['scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap'].forEach(function (id) {
+    ['scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap'].forEach(function (id) {
       var el = $(id);
       if (el) home.appendChild(el);
     });
@@ -1061,6 +1101,7 @@
     refreshLastMainCrash();
     refreshPs1AudioDiag();
     refreshN64ScreenReport();
+    refreshN64AudioDiag();
     showScreen('reports');
     announce('Reports.');
     var controls = tvFormControls($('tvReportsScreen'));
@@ -2010,7 +2051,7 @@
       showScreen('player');
       setPlayingBridge(true);
       $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-      announce('Loading ' + game.title + ' on the native player. ' + controlSummary(game.system));
+      announce('Loading ' + game.title + ' on the native player.');
       // Play in place (v2.0.1, restored v2.1.2): a ROMs-folder
       // game starts from its real file — no export, no download.
       // It skips the extract-once shortcut below on purpose: the
@@ -2063,7 +2104,7 @@
       showScreen('player');
       setPlayingBridge(true);
       $('nowPlaying').textContent = 'Loading ' + game.title + '…';
-      announce('Loading ' + game.title + ' on the native player. ' + controlSummary('n64'));
+      announce('Loading ' + game.title + ' on the native player.');
       // Play in place (v2.1.4): a ROMs-folder Nintendo 64 game
       // starts from its real file, exactly like the folder games
       // in the PlayStation branch above — without this check a
@@ -2117,7 +2158,7 @@
       $('nowPlaying').textContent = 'Now playing: ' + game.title + ' (' + systemLabel(game.system) + ')';
       var speedNote = '';
       if (game.system === 'psx') speedNote = ' Frameskip is on auto for smoother play.';
-      announce('Now playing ' + game.title + ', ' + systemLabel(game.system) + '.' + speedNote + ' ' + controlSummary(game.system));
+      announce('Now playing ' + game.title + ', ' + systemLabel(game.system) + '.' + speedNote);
       window.EJS_player = '#game';
       window.EJS_core = game.core || systemCore(game.system);
       window.EJS_gameUrl = url;
@@ -3355,6 +3396,24 @@
     moveTvReportsBlocks();
     window.addEventListener('keydown', libraryGridNav);
     window.addEventListener('keydown', tvFormNav);
+    // v2.1.20 (TV only): TalkBack moves accessibility focus,
+    // which does not reliably fire the per-element focus
+    // listeners the tiles and cards carry. This focusin net at
+    // the document level catches every focus landing —
+    // remote, TalkBack or touch — on a TV tile or game card
+    // and scrolls it fully into view, the same scroll the
+    // D-pad path gets. Registered once; the tiles and cards
+    // are rebuilt on every render, so a per-element listener
+    // alone can miss a landing.
+    document.addEventListener('focusin', function (ev) {
+      if (!IS_TV) return;
+      var t = ev.target;
+      if (!t || !t.classList) return;
+      if (t.classList.contains('tv-sys-tile') || t.classList.contains('tv-set-tile') ||
+          t.classList.contains('game-card') || t.classList.contains('game-options')) {
+        scrollCardIntoView(t);
+      }
+    });
     // Escape closes the console menu (desktop testing; on the
     // TV the remote Back key goes through tvBack instead).
     window.addEventListener('keydown', function (ev) {
@@ -3381,6 +3440,7 @@
     refreshLastMainCrash();
     refreshPs1AudioDiag();
     refreshN64ScreenReport();
+    refreshN64AudioDiag();
     updateBiosStatus();
 
     $('tvReportsBackBtn').addEventListener('click', function () { closeTvReports(); });
@@ -3391,6 +3451,7 @@
     $('dismissLastMainCrashBtn').addEventListener('click', clearLastMainCrash);
     $('dismissPs1DiagBtn').addEventListener('click', clearPs1AudioDiag);
     $('dismissN64ScreenBtn').addEventListener('click', clearN64ScreenReport);
+    $('dismissN64AudioDiagBtn').addEventListener('click', clearN64AudioDiag);
     $('addGameBtn').addEventListener('click', goAddGame);
     $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
     $('addSaveBtn').addEventListener('click', addGame);
