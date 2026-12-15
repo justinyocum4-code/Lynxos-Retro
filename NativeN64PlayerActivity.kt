@@ -302,6 +302,17 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // Hat position last seen while the menu is open, so menu
     // navigation steps once per push, not per motion event.
     private var menuHatY = 0
+    // Gamepad Start / Select held state (v2.1.24): tracked so
+    // the Start+Select chord can serve as a third menu
+    // trigger, and so a Select press is remembered across the
+    // two events of the chord. padDeviceIds collects the
+    // device ids that have sent a real gamepad button or stick
+    // event this session — the TV remote never does, which is
+    // part of what keeps its Back out of the gamepad menu
+    // triggers in dispatchKeyEvent (see isGamepadSourced).
+    private var padStartHeld = false
+    private var padSelectHeld = false
+    private val padDeviceIds = mutableSetOf<Int>()
 
     // ----- In-game menu (v2.1.23) -----
     // The full game path, kept as a field (onCreate only had it
@@ -1186,6 +1197,57 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
     }
 
+    /** True when a key event belongs to the gamepad rather
+     * than the TV remote (v2.1.24): the event's own source
+     * flags carry gamepad/joystick, OR its device declares a
+     * gamepad/joystick source, OR its device has already sent
+     * a gamepad button or stick event this session. The TV
+     * remote satisfies none of the three — its events and its
+     * device are keyboard/D-pad sourced, and it never sends a
+     * gamepad button — so a KEYCODE_BACK that passes this
+     * check is the pad's Select/View button reporting itself
+     * as Back, never the remote's Back key. */
+    private fun isGamepadSourced(event: KeyEvent): Boolean {
+        if (isGamepad(event)) return true
+        val dev = try { event.device } catch (e: Exception) { null }
+        if (dev != null) {
+            val s = dev.sources
+            if ((s and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                (s and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+                return true
+            }
+            if (padDeviceIds.contains(dev.id)) return true
+        }
+        return false
+    }
+
+    /** Controller key check, player layer (v2.1.24): records
+     * the last key this player's dispatch received — code,
+     * name, where it came from, and what the player did with
+     * it — through MainActivity.reportN64LastKey, so the
+     * library's Reports screen can show it next to the key
+     * guard's own line. One Select press then localises a
+     * miss to a layer: the guard saw it or not, the player
+     * saw it or not, and if the player saw it, what it did.
+     * Only fresh presses are recorded (no auto-repeats, no
+     * releases), so the line always names the last deliberate
+     * press. */
+    private fun notePlayerKey(event: KeyEvent, code: Int, outcome: String) {
+        if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return
+        val name = try { KeyEvent.keyCodeToString(code) } catch (e: Exception) { "key" }
+        val devName = try { event.device?.name } catch (e: Exception) { null }
+        val from = when {
+            isGamepad(event) && devName != null -> "gamepad ($devName)"
+            isGamepad(event) -> "gamepad"
+            devName != null -> devName
+            else -> "source " + event.source
+        }
+        try {
+            MainActivity.reportN64LastKey(
+                "N64 player: last key $code ($name) from $from — $outcome")
+        } catch (e: Exception) { }
+    }
+
     /** Remote key -> RetroPad button, applying the sideways rotation.
      * N64 A is JOYPAD B, N64 B is JOYPAD Y; N64 L is JOYPAD SELECT and
      * N64 R is JOYPAD R2. Back+OK is unmapped: nothing is left that
@@ -1297,6 +1359,11 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         if (!isStick || event.action != MotionEvent.ACTION_MOVE) {
             return super.onGenericMotionEvent(event)
         }
+        // A device that moves a stick is a gamepad (v2.1.24):
+        // remember it, so its later keys — a Back-form Select
+        // above all — are recognised as the pad's even if an
+        // individual key event's source flags are plain.
+        padDeviceIds.add(event.deviceId)
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
         if (menuOpen) {
@@ -1368,9 +1435,36 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // the menu, never the game. This branch comes before
         // the Back handling, so Back closes the menu instead of
         // tapping Z or starting the hold-to-exit timer.
-        if (menuOpen) return handleMenuKey(event, code)
+        if (menuOpen) {
+            notePlayerKey(event, code, "the menu is open; the key drove the menu.")
+            return handleMenuKey(event, code)
+        }
+        // Menu trigger, the pad's Back form (v2.1.24): some
+        // pads report their Select/View button as KEYCODE_BACK
+        // instead of KEYCODE_BUTTON_SELECT. In v2.1.23 every
+        // Back landed in the remote branch below whatever sent
+        // it, so such a pad's Select could only ever tap Z —
+        // the menu could not open. When the press is the
+        // gamepad's (isGamepadSourced — the TV remote can never
+        // satisfy it), Back opens the menu like Select does. A
+        // remote Back falls through to the branch below, whose
+        // handling is unchanged: tap is Z, hold exits.
+        if (code == KeyEvent.KEYCODE_BACK && isGamepadSourced(event)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                padSelectHeld = true
+                notePlayerKey(event, code,
+                    if (padStartHeld) "opened the menu (Start and Select together)."
+                    else "opened the menu (the pad's Select reports as Back).")
+                openMenu()
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                padSelectHeld = false
+            }
+            return true
+        }
         if (code == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                notePlayerKey(event, code,
+                    "the remote's Back: a tap is Z, a hold exits the game.")
                 backHeld = true
                 backChordUsed = false
                 // D-pad keys already held switch to C buttons the
@@ -1394,31 +1488,60 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             return true
         }
         if (isGamepad(event) || GAMEPAD_BUTTON_CODES.contains(code)) {
+            // A device that sends gamepad buttons is the pad
+            // (v2.1.24): remember it for isGamepadSourced.
+            padDeviceIds.add(event.deviceId)
             // SELECT opens the in-game menu (v2.1.23): the one
             // gamepad button that is not a game button.
             if (code == KeyEvent.KEYCODE_BUTTON_SELECT) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    padSelectHeld = true
+                    notePlayerKey(event, code,
+                        if (padStartHeld) "opened the menu (Start and Select together)."
+                        else "opened the menu.")
                     openMenu()
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    padSelectHeld = false
                 }
+                return true
+            }
+            // Start+Select chord (v2.1.24): Start pressed while
+            // Select is already held opens the menu instead of
+            // pressing Start in the game — a third trigger, for
+            // a pad whose lone Select press is hard to land.
+            // (The single-press triggers normally open the menu
+            // first; this is the belt to their braces.)
+            if (code == KeyEvent.KEYCODE_BUTTON_START &&
+                event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+                padSelectHeld) {
+                notePlayerKey(event, code,
+                    "opened the menu (Start and Select together).")
+                openMenu()
                 return true
             }
             val button = mapGamepadKey(code)
             if (button != null) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    if (code == KeyEvent.KEYCODE_BUTTON_START) padStartHeld = true
+                    notePlayerKey(event, code, "a game button.")
                     if (backHeld) backChordUsed = true
                     downMap[code] = button
                     nativeSetButton(button, true)
                 } else if (event.action == KeyEvent.ACTION_UP) {
+                    if (code == KeyEvent.KEYCODE_BUTTON_START) padStartHeld = false
                     val held = downMap.remove(code)
                     if (held != null) nativeSetButton(held, false)
                 }
                 return true
             }
+            notePlayerKey(event, code, "not a game button; passed on.")
             return super.dispatchKeyEvent(event)
         }
         if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN ||
             code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                notePlayerKey(event, code,
+                    "a direction: the stick, or the C buttons while Back is held.")
                 if (backHeld) backChordUsed = true
                 remoteDpadHeld.add(code)
                 refreshDpad()
@@ -1431,6 +1554,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         val button = mapRemoteKey(code)
         if (button != null) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                notePlayerKey(event, code, "a remote game button.")
                 if (backHeld) backChordUsed = true
                 downMap[code] = button
                 nativeSetButton(button, true)
@@ -1440,14 +1564,16 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
             return true
         }
+        notePlayerKey(event, code, "not handled by the player.")
         return super.dispatchKeyEvent(event)
     }
 
     // ---------- In-game menu (v2.1.23) ----------
 
     /** Key handling while the in-game menu is open. The
-     * gamepad drives it directly: D-pad steps, A chooses, B or
-     * SELECT resumes. The TV remote drives it in the same
+     * gamepad drives it directly: D-pad steps, A chooses, B,
+     * SELECT, or the pad's Back-form Select (v2.1.24) resumes.
+     * The TV remote drives it in the same
      * sideways hold as the game: the key that means game Up
      * (DPAD_RIGHT) steps up the list, game Down (DPAD_LEFT)
      * steps down, OK chooses, Back resumes. Volume keys pass
@@ -1465,7 +1591,8 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 pad && code == KeyEvent.KEYCODE_DPAD_DOWN -> focusMenuItem(menuFocusIndex + 1)
                 pad && code == KeyEvent.KEYCODE_BUTTON_A -> clickMenuItem()
                 pad && (code == KeyEvent.KEYCODE_BUTTON_B ||
-                    code == KeyEvent.KEYCODE_BUTTON_SELECT) -> closeMenu()
+                    code == KeyEvent.KEYCODE_BUTTON_SELECT ||
+                    code == KeyEvent.KEYCODE_BACK) -> closeMenu()
                 !pad && code == KeyEvent.KEYCODE_DPAD_RIGHT -> focusMenuItem(menuFocusIndex - 1)
                 !pad && code == KeyEvent.KEYCODE_DPAD_LEFT -> focusMenuItem(menuFocusIndex + 1)
                 !pad && (code == KeyEvent.KEYCODE_DPAD_CENTER ||
