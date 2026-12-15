@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.33'
+        default: '2.1.34'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '95'
+        default: '96'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'More TV polish: the home screen fits on one screen, focused icons grow bigger, and scrolling glides in one clean motion.'
+        default: 'TV: the library glides like a wave, game cards are smaller, and exiting a game returns to the console you were in.'
 
 jobs:
   build:
