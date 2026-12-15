@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.27'
+        default: '2.1.28'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '89'
+        default: '90'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Every system gets the game menu: pause, save, load, restart and exit, opened by pressing Start and Select together.'
+        default: 'Quitting a game returns to the library every time.'
 
 jobs:
   build:
@@ -428,6 +428,7 @@ jobs:
           import android.widget.Toast;
           import android.view.KeyEvent;
           import android.view.InputDevice;
+          import android.view.View;
           import android.webkit.JavascriptInterface;
           import android.webkit.ValueCallback;
           import android.webkit.WebChromeClient;
@@ -777,6 +778,43 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* Exit trace (v2.1.28): a short rolling log of the
+                 last steps of a game session's way out — the
+                 player's finish starting (with the route that
+                 asked for it), its teardown finishing, its
+                 onDestroy running, and this activity's library
+                 resume running — each line stamped as it is
+                 written, the last ten kept. If a quit ever lands
+                 on a black screen again, the lines present (and
+                 the one missing) say which side of the return
+                 failed. Static on MainActivity so both Kotlin
+                 players can call it as
+                 MainActivity.reportExitTrace, like the report
+                 statics above. */
+              private static final String EXIT_TRACE_KEY = "exitTrace";
+              public static void reportExitTrace(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      String stamp = new SimpleDateFormat("h:mm:ss a", Locale.US).format(new Date());
+                      String old = a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                          .getString(EXIT_TRACE_KEY, "");
+                      String entry = stamp + " — " + text;
+                      String joined = (old == null || old.isEmpty()) ? entry : old + "\n" + entry;
+                      String[] lines = joined.split("\n");
+                      if (lines.length > 10) {
+                          StringBuilder sb = new StringBuilder();
+                          for (int i = lines.length - 10; i < lines.length; i++) {
+                              if (sb.length() > 0) sb.append("\n");
+                              sb.append(lines[i]);
+                          }
+                          joined = sb.toString();
+                      }
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(EXIT_TRACE_KEY, joined).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Audio diagnostics (v1.4.12): the PS1 player reports
                  once a second — actual frame rate, underrun count,
                  average batch size, sample rate. Static here on
@@ -1097,6 +1135,25 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(MAIN_MENU_OUTCOME_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Exit trace (v2.1.28): the rolling exit log
+                     persisted by MainActivity.reportExitTrace;
+                     the page reads it here and Dismiss clears
+                     it. Same pattern as the menu outcomes. */
+                  @JavascriptInterface
+                  public String getExitTrace() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(EXIT_TRACE_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearExitTrace() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(EXIT_TRACE_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -3683,6 +3740,30 @@ jobs:
                       if (webView != null) {
                           webView.post(new Runnable() {
                               @Override public void run() {
+                                  /* v2.1.28: force the WebView to
+                                     repaint the library it is about
+                                     to show. The return used to rest
+                                     on the evaluateJavascript calls
+                                     below alone, and on the TV the
+                                     page could come back still
+                                     wearing the black player screen
+                                     until an unrelated key press
+                                     forced a repaint (the page's
+                                     own Back handler reloads the
+                                     page in exactly that state,
+                                     which is how the black screen
+                                     was escaped). Resuming the
+                                     WebView and invalidating it
+                                     makes the compositor redraw
+                                     whatever the DOM says; the
+                                     delayed re-assert after this
+                                     block repeats the library show
+                                     once the WebView has had a
+                                     moment to wake, so the return
+                                     no longer depends on a single
+                                     JS call landing. */
+                                  try { webView.onResume(); } catch (Exception ignored) {}
+                                  webView.invalidate();
                                   /* A player outcome to announce: the
                                      player's own speech may be silent
                                      on the TV, so the page says it
@@ -3709,6 +3790,28 @@ jobs:
                               }
                           });
                       }
+                      /* Exit trace (v2.1.28): this side of the
+                         return ran — if the screen is still black
+                         after this line exists, the failure is in
+                         the page's repaint, not the resume. */
+                      reportExitTrace("Library: resume ran after a game.");
+                      /* v2.1.28: the delayed re-assert described
+                         above — cycle the WebView's visibility to
+                         force a fresh compositor frame and re-run
+                         the library show. showScreen is
+                         idempotent, so a return that already
+                         landed simply lands again. */
+                      mainHandler.postDelayed(new Runnable() {
+                          @Override public void run() {
+                              if (webView == null) return;
+                              webView.setVisibility(View.INVISIBLE);
+                              webView.setVisibility(View.VISIBLE);
+                              webView.invalidate();
+                              webView.evaluateJavascript(
+                                  "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
+                                  null);
+                          }
+                      }, 600);
                   }
                   /* Silent death: the player launched, but no outcome
                      was ever recorded and the marker is still there
