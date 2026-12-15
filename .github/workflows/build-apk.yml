@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.25'
+        default: '2.1.26'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '87'
+        default: '88'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The game controller is mapped for every system, so every game is playable with the pad.'
+        default: 'Missing cover art is hunted down: more game names now match their box art.'
 
 jobs:
   build:
@@ -3206,7 +3206,26 @@ jobs:
                      refuses these repos: they pass its 50 MB
                      package limit. The winning exact name goes
                      back to the page, which downloads it through
-                     the ordinary cover machinery above. */
+                     the ordinary cover machinery above.
+                     v2.1.26: the list itself is now treated as
+                     evidence, not gospel. A list is persisted
+                     only when the tree response is complete
+                     (GitHub's "truncated" flag is honored), big
+                     enough to be real, and free of symlink
+                     entries — a symlink's raw download serves
+                     the link target's NAME as text, never image
+                     bytes, so a list naming one sends the
+                     matcher to covers that can never download
+                     (proven live: "Mortal Kombat (USA) (Beta)"
+                     and "Super Mario World 2 - Yoshi's Island
+                     (USA) (Rev 1)" are symlinks; their targets
+                     are the regular "(USA)" entries, which match
+                     once the links are out of the list). Every
+                     persisted list carries a "#fmt2 <count>"
+                     header, and only a list whose header checks
+                     out is ever read back — an older, unstamped
+                     list reads as no list, so the device fetches
+                     a fresh one and heals itself. */
 
                   private final java.util.HashMap<String, List<String>> coverListCache = new java.util.HashMap<>();
 
@@ -3216,21 +3235,30 @@ jobs:
                       return new File(new File(getFilesDir(), "cover-lists"), k + ".txt");
                   }
 
-                  /* True when the system's list is already on
-                     the device — the page checks this before
-                     asking for a fetch. */
+                  /* True when the device holds a list for this
+                     repo that the current builder trusts — the
+                     page checks this before asking for a fetch.
+                     v2.1.26: a bare non-empty file is no longer
+                     enough; the list must carry a valid
+                     "#fmt2 <count>" header (see coverListStems),
+                     so a stale or poisoned list reads as not
+                     ready and is fetched fresh. */
                   @JavascriptInterface
                   public boolean coverListReady(String repo) {
                       try {
-                          File f = coverListFile(repo);
-                          return f != null && f.isFile() && f.length() > 0;
+                          return !coverListStems(repo).isEmpty();
                       } catch (Exception e) { return false; }
                   }
 
                   /* Fetch a system's list in the background
-                     (once — a list already on the device is an
-                     instant success) and report through
-                     window.__coverListResult(system, ok). */
+                     and report through
+                     window.__coverListResult(system, ok).
+                     v2.1.26: a list already on the device is an
+                     instant success only when it validates (see
+                     coverListStems); a file that fails the check
+                     — older format, wrong count — falls through
+                     to a real fetch that replaces it, instead of
+                     being trusted forever. */
                   @JavascriptInterface
                   public void requestCoverList(final String system, final String repo) {
                       final File f = coverListFile(repo);
@@ -3238,7 +3266,7 @@ jobs:
                           evalJs("window.__coverListResult && window.__coverListResult(" + JSONObject.quote(system == null ? "" : system) + ", false);");
                           return;
                       }
-                      if (f.isFile() && f.length() > 0) {
+                      if (!coverListStems(repo).isEmpty()) {
                           evalJs("window.__coverListResult && window.__coverListResult(" + JSONObject.quote(system == null ? "" : system) + ", true);");
                           return;
                       }
@@ -3259,7 +3287,9 @@ jobs:
                       try {
                           String root = httpGetText("https://api.github.com/repos/libretro-thumbnails/" + repo + "/git/trees/master", 1024 * 1024);
                           if (root.isEmpty()) return false;
-                          JSONArray tree = new JSONObject(root).optJSONArray("tree");
+                          JSONObject rootObj = new JSONObject(root);
+                          if (rootObj.optBoolean("truncated")) return false;
+                          JSONArray tree = rootObj.optJSONArray("tree");
                           if (tree == null) return false;
                           String sha = "";
                           for (int i = 0; i < tree.length(); i++) {
@@ -3272,21 +3302,57 @@ jobs:
                           if (sha.isEmpty()) return false;
                           String listing = httpGetText("https://api.github.com/repos/libretro-thumbnails/" + repo + "/git/trees/" + sha, 8 * 1024 * 1024);
                           if (listing.isEmpty()) return false;
-                          JSONArray entries = new JSONObject(listing).optJSONArray("tree");
+                          JSONObject listingObj = new JSONObject(listing);
+                          /* v2.1.26: GitHub flags a partial tree
+                             with "truncated": true, and the partial
+                             JSON still parses — without this check
+                             a cut-off list was written to the
+                             device as if complete and trusted
+                             forever. A truncated fetch is a failed
+                             fetch: keep nothing, retry on a later
+                             launch. */
+                          if (listingObj.optBoolean("truncated")) return false;
+                          JSONArray entries = listingObj.optJSONArray("tree");
                           if (entries == null) return false;
                           StringBuilder sb = new StringBuilder();
+                          int stemCount = 0;
                           for (int i = 0; i < entries.length(); i++) {
                               JSONObject e = entries.optJSONObject(i);
                               if (e == null || !"blob".equals(e.optString("type"))) continue;
+                              /* v2.1.26: skip symlink entries
+                                 (mode 120000). A symlink's raw
+                                 download serves the link target's
+                                 file NAME as text — 23 bytes of
+                                 plain text for "Mortal Kombat
+                                 (USA) (Beta).png" — never image
+                                 bytes, so the cover downloader's
+                                 PNG check rejects it and the game
+                                 keeps its placeholder even though
+                                 the matcher "found" its art. The
+                                 target's own stem is a regular
+                                 entry in the same list and is what
+                                 matches once the link is out. */
+                              if ("120000".equals(e.optString("mode"))) continue;
                               String p = e.optString("path");
-                              if (p.endsWith(".png")) sb.append(p.substring(0, p.length() - 4)).append("\n");
+                              if (p.endsWith(".png")) { sb.append(p.substring(0, p.length() - 4)).append("\n"); stemCount++; }
                           }
-                          if (sb.length() == 0) return false;
+                          /* A real Named_Boxarts list holds
+                             hundreds of stems; a handful means the
+                             fetch went wrong somewhere upstream —
+                             keep nothing and let a later launch
+                             retry, rather than persisting a sliver
+                             as the system's truth. */
+                          if (stemCount < 50) return false;
+                          /* The header stamps the list with its
+                             format and its stem count; the reader
+                             (coverListStems) trusts only a list
+                             whose stamp checks out. */
+                          String body = "#fmt2 " + stemCount + "\n" + sb.toString();
                           File parent = dest.getParentFile();
                           if (parent != null) parent.mkdirs();
                           File tmp = new File(parent, dest.getName() + ".tmp");
                           FileOutputStream out = new FileOutputStream(tmp);
-                          try { out.write(sb.toString().getBytes("UTF-8")); } finally { out.close(); }
+                          try { out.write(body.getBytes("UTF-8")); } finally { out.close(); }
                           if (dest.exists()) dest.delete();
                           if (!tmp.renameTo(dest)) { tmp.delete(); return false; }
                           synchronized (coverListCache) { coverListCache.remove(repo); }
@@ -3326,7 +3392,18 @@ jobs:
 
                   /* The persisted stems for a repo, read once
                      and cached in memory; an absent list reads
-                     as empty. */
+                     as empty. v2.1.26: so does a list the
+                     current builder would not have written —
+                     the file must open with a "#fmt2 <count>"
+                     header whose count equals the number of
+                     stems that follow. A list saved by an older
+                     app (no header: possibly a truncated fetch,
+                     possibly naming symlink entries) is treated
+                     as no list at all, which makes the page ask
+                     for a fresh fetch — that is the self-heal
+                     for devices carrying a poisoned list. (A
+                     successful refetch clears this cache, so
+                     the new list is read in the same session.) */
                   private List<String> coverListStems(String repo) {
                       synchronized (coverListCache) {
                           List<String> hit = coverListCache.get(repo);
@@ -3338,10 +3415,18 @@ jobs:
                           if (f != null && f.isFile()) {
                               BufferedReader r = new BufferedReader(new FileReader(f));
                               try {
+                                  List<String> raw = new ArrayList<>();
                                   String line;
                                   while ((line = r.readLine()) != null) {
                                       line = line.trim();
-                                      if (!line.isEmpty()) stems.add(line);
+                                      if (!line.isEmpty()) raw.add(line);
+                                  }
+                                  if (raw.size() >= 2 && raw.get(0).startsWith("#fmt2 ")) {
+                                      int declared = -1;
+                                      try { declared = Integer.parseInt(raw.get(0).substring(6).trim()); } catch (Exception ignored) {}
+                                      if (declared == raw.size() - 1) {
+                                          stems.addAll(raw.subList(1, raw.size()));
+                                      }
                                   }
                               } finally { r.close(); }
                           }
