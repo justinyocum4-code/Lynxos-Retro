@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.23'
+        default: '2.1.24'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '85'
+        default: '86'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Nintendo 64 takes the game controller now, with an in-game menu to save, load, restart and exit.'
+        default: 'The game menu opens reliably from the controller, and Reports now shows what each button press sends.'
 
 jobs:
   build:
@@ -730,6 +730,36 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* Controller key check (v2.1.24): two one-line
+                 records that localise a dead controller button
+                 to a layer. The guard's line is written by
+                 RemoteKeyService for every key it sees during
+                 TV gameplay — code, name, and whether it passed
+                 the key through or swallowed it. The player's
+                 line is written by the N64 player for the last
+                 key its dispatch received and what it did with
+                 it. Both are statics on MainActivity (not the
+                 bridge) so the service and the Kotlin player can
+                 call them, like reportN64MenuOutcome above. */
+              private static final String LAST_SERVICE_KEY_KEY = "lastServiceKey";
+              public static void reportLastServiceKey(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(LAST_SERVICE_KEY_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+              private static final String N64_LAST_KEY_KEY = "lastN64PlayerKey";
+              public static void reportN64LastKey(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(N64_LAST_KEY_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Audio diagnostics (v1.4.12): the PS1 player reports
                  once a second — actual frame rate, underrun count,
                  average batch size, sample rate. Static here on
@@ -1029,6 +1059,44 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(N64_MENU_OUTCOME_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Controller key check (v2.1.24): the key
+                     guard's last-seen key line, persisted by
+                     MainActivity.reportLastServiceKey; the page
+                     reads it here and Dismiss clears it. Same
+                     pattern as the menu outcome above. */
+                  @JavascriptInterface
+                  public String getLastServiceKey() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(LAST_SERVICE_KEY_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastServiceKey() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(LAST_SERVICE_KEY_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Controller key check (v2.1.24): the N64
+                     player's last-received key line, persisted
+                     by MainActivity.reportN64LastKey. */
+                  @JavascriptInterface
+                  public String getLastN64PlayerKey() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(N64_LAST_KEY_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastN64PlayerKey() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(N64_LAST_KEY_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -4453,6 +4521,57 @@ jobs:
              Outside a game every key passes through untouched, so
              the buttons keep their normal jobs. */
           public class RemoteKeyService extends AccessibilityService {
+              /* Keys the activity already handles and we know
+                 work: the D-pad, Back, Enter and channel-up.
+                 They pass through silently. (v2.1.24: the two
+                 pass lists live in arrays so the controller key
+                 check below can compute its pass/swallow verdict
+                 from the very lists these branches use — the
+                 line it writes can never disagree with the
+                 behaviour.) */
+              private static final int[] REMOTE_PASS_CODES = {
+                  KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                  KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                  KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                  KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_CHANNEL_UP };
+              /* Gamepad buttons (v2.1.23): a paired Bluetooth
+                 controller's buttons are not on the list above,
+                 so until then every one of them was swallowed
+                 here, before the player activity could map it —
+                 in the N64 player only the Start press survived,
+                 because it reaches the player as a pass-through
+                 code (Enter / D-pad centre). The TV remote never
+                 sends these codes, so passing them changes no
+                 remote behaviour; it only lets the gamepad
+                 through to the activity's own gamepad map. */
+              private static final int[] GAMEPAD_PASS_CODES = {
+                  KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+                  KeyEvent.KEYCODE_BUTTON_C, KeyEvent.KEYCODE_BUTTON_X,
+                  KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_Z,
+                  KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+                  KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2,
+                  KeyEvent.KEYCODE_BUTTON_THUMBL, KeyEvent.KEYCODE_BUTTON_THUMBR,
+                  KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT,
+                  KeyEvent.KEYCODE_BUTTON_MODE };
+
+              private static boolean containsCode(int[] codes, int code) {
+                  for (int c : codes) if (c == code) return true;
+                  return false;
+              }
+
+              /* True exactly when onKeyEvent below lets the key
+                 through: either pass list, or the volume / mute /
+                 channel-down tail. Used only for the key check's
+                 verdict wording; the branches still decide. */
+              private static boolean isPassedThrough(int code) {
+                  return containsCode(REMOTE_PASS_CODES, code)
+                      || containsCode(GAMEPAD_PASS_CODES, code)
+                      || code == KeyEvent.KEYCODE_VOLUME_UP
+                      || code == KeyEvent.KEYCODE_VOLUME_DOWN
+                      || code == KeyEvent.KEYCODE_MUTE
+                      || code == KeyEvent.KEYCODE_CHANNEL_DOWN;
+              }
+
               @Override
               public void onAccessibilityEvent(AccessibilityEvent event) {
                   /* Key-only service: nothing to do with screen events. */
@@ -4469,45 +4588,27 @@ jobs:
                   }
                   int code = event.getKeyCode();
                   int action = event.getAction();
-                  /* Keys the activity already handles and we know
-                     work: the D-pad, Back, Enter and channel-up.
-                     Let them pass through silently. */
-                  if (code == KeyEvent.KEYCODE_DPAD_UP
-                          || code == KeyEvent.KEYCODE_DPAD_DOWN
-                          || code == KeyEvent.KEYCODE_DPAD_LEFT
-                          || code == KeyEvent.KEYCODE_DPAD_RIGHT
-                          || code == KeyEvent.KEYCODE_DPAD_CENTER
-                          || code == KeyEvent.KEYCODE_ENTER
-                          || code == KeyEvent.KEYCODE_BACK
-                          || code == KeyEvent.KEYCODE_CHANNEL_UP) {
+                  /* Controller key check (v2.1.24): record every
+                     fresh press seen during gameplay — code,
+                     name, and whether this service passes it
+                     through or swallows it — for the Reports
+                     screen, so one press of a dead button shows
+                     what it actually sent and where it stopped.
+                     Recording never changes a return value. */
+                  if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                      String keyName;
+                      try { keyName = KeyEvent.keyCodeToString(code); }
+                      catch (Exception e) { keyName = "key"; }
+                      MainActivity.reportLastServiceKey(
+                          "Key guard: last key " + code + " (" + keyName + ") — "
+                          + (isPassedThrough(code)
+                              ? "passed through to the game."
+                              : "swallowed by the guard."));
+                  }
+                  if (containsCode(REMOTE_PASS_CODES, code)) {
                       return false;
                   }
-                  /* Gamepad buttons (v2.1.23): a paired Bluetooth
-                     controller's buttons are not on the list
-                     above, so until now every one of them was
-                     swallowed here, before the player activity
-                     could map it — in the N64 player only the
-                     Start press survived, because it reaches the
-                     player as a pass-through code (Enter /
-                     D-pad centre). The TV remote never sends
-                     these codes, so passing them changes no
-                     remote behaviour; it only lets the gamepad
-                     through to the activity's own gamepad map. */
-                  if (code == KeyEvent.KEYCODE_BUTTON_A
-                          || code == KeyEvent.KEYCODE_BUTTON_B
-                          || code == KeyEvent.KEYCODE_BUTTON_C
-                          || code == KeyEvent.KEYCODE_BUTTON_X
-                          || code == KeyEvent.KEYCODE_BUTTON_Y
-                          || code == KeyEvent.KEYCODE_BUTTON_Z
-                          || code == KeyEvent.KEYCODE_BUTTON_L1
-                          || code == KeyEvent.KEYCODE_BUTTON_R1
-                          || code == KeyEvent.KEYCODE_BUTTON_L2
-                          || code == KeyEvent.KEYCODE_BUTTON_R2
-                          || code == KeyEvent.KEYCODE_BUTTON_THUMBL
-                          || code == KeyEvent.KEYCODE_BUTTON_THUMBR
-                          || code == KeyEvent.KEYCODE_BUTTON_START
-                          || code == KeyEvent.KEYCODE_BUTTON_SELECT
-                          || code == KeyEvent.KEYCODE_BUTTON_MODE) {
+                  if (containsCode(GAMEPAD_PASS_CODES, code)) {
                       return false;
                   }
                   /* Everything else gets reported once per press:
