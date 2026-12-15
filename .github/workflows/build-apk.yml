@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.30'
+        default: '2.1.31'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '92'
+        default: '93'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'The Nintendo 64 controller on the TV Systems screen is redrawn with all its buttons.'
+        default: 'Quitting a game reloads the library cleanly on TV, so no more black screen.'
 
 jobs:
   build:
@@ -567,6 +567,20 @@ jobs:
               private boolean closedOutcomeDelivered = false;
               private int closedProbeToken = 0;
               private boolean closedProbeOutstanding = false;
+              /* TV return reload (v2.1.31): on TV the after-game
+                 return reloads the page (see onResume), and a
+                 reload wipes the one outcome that lives only in
+                 the page's DOM — the pending player outcome
+                 delivered there. That outcome is stashed here as
+                 it is delivered, and onPageFinished hands it to
+                 the fresh page. Every other return record (menu
+                 outcomes, last close, crash reports, the exit
+                 trace) is persisted natively and the fresh page
+                 re-reads it through the bridge itself. */
+              private boolean tvOutcomePending = false;
+              private String tvOutcomeSystem = null;
+              private String tvOutcomeKind = null;
+              private String tvOutcomeReason = null;
               /* Crash recorder (v1.4.9): crashReportSpoken means
                  "the crash summary was already shown", so the
                  closed-outcome delivery does not show a second,
@@ -3670,6 +3684,28 @@ jobs:
                               deliverClosedOutcome(closedOutcomeSystem, closedOutcomeReason);
                               scheduleClosedWatchdog();
                           }
+                          /* v2.1.31: the TV return reload (see
+                             onResume) wiped the player outcome
+                             line, which lives only in the page's
+                             DOM; hand the stashed outcome to the
+                             fresh page now that it has finished
+                             loading, so handlePlayerOutcome
+                             exists. The flag is cleared first, so
+                             this fires exactly once per return. */
+                          if (tvOutcomePending) {
+                              tvOutcomePending = false;
+                              final String tSystem = tvOutcomeSystem;
+                              final String tKind = tvOutcomeKind;
+                              final String tReason = tvOutcomeReason;
+                              tvOutcomeSystem = null;
+                              tvOutcomeKind = null;
+                              tvOutcomeReason = null;
+                              webView.evaluateJavascript(
+                                  "try{if(window.handlePlayerOutcome)window.handlePlayerOutcome('" +
+                                  escapeJs(tSystem) + "','" + escapeJs(tKind) + "','" +
+                                  escapeJs(tReason) + "');}catch(e){}",
+                                  null);
+                          }
                           if (pendingAuthUrl != null) {
                               final String u = pendingAuthUrl; pendingAuthUrl = null;
                               forwardAuth(u);
@@ -3755,13 +3791,14 @@ jobs:
                                      was escaped). Resuming the
                                      WebView and invalidating it
                                      makes the compositor redraw
-                                     whatever the DOM says; the
-                                     delayed re-assert after this
-                                     block repeats the library show
-                                     once the WebView has had a
-                                     moment to wake, so the return
-                                     no longer depends on a single
-                                     JS call landing. */
+                                     whatever the DOM says. The
+                                     delayed step after this block
+                                     then repeats the library show
+                                     on handheld; on TV (v2.1.31)
+                                     it reloads the page outright,
+                                     so the return no longer
+                                     depends on a single JS call
+                                     landing. */
                                   try { webView.onResume(); } catch (Exception ignored) {}
                                   webView.invalidate();
                                   /* A player outcome to announce: the
@@ -3784,6 +3821,24 @@ jobs:
                                           escapeJs(oReason) + "');}catch(e){}",
                                           null);
                                   }
+                                  /* v2.1.31: on TV this page is
+                                     reloaded by the delayed step
+                                     below, which would wipe the
+                                     outcome line just delivered —
+                                     it lives only in this page's
+                                     DOM. Stash the outcome so
+                                     onPageFinished can hand it to
+                                     the fresh page. (The delivery
+                                     above still happens first, so
+                                     the outcome is announced and
+                                     shown even if the reload
+                                     somehow never lands.) */
+                                  if (isTV && oKind != null) {
+                                      tvOutcomeSystem = oSystem;
+                                      tvOutcomeKind = oKind;
+                                      tvOutcomeReason = oReason;
+                                      tvOutcomePending = true;
+                                  }
                                   webView.evaluateJavascript(
                                       "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
                                       null);
@@ -3795,23 +3850,56 @@ jobs:
                          after this line exists, the failure is in
                          the page's repaint, not the resume. */
                       reportExitTrace("Library: resume ran after a game.");
-                      /* v2.1.28: the delayed re-assert described
-                         above — cycle the WebView's visibility to
-                         force a fresh compositor frame and re-run
-                         the library show. showScreen is
-                         idempotent, so a return that already
-                         landed simply lands again. */
-                      mainHandler.postDelayed(new Runnable() {
-                          @Override public void run() {
-                              if (webView == null) return;
-                              webView.setVisibility(View.INVISIBLE);
-                              webView.setVisibility(View.VISIBLE);
-                              webView.invalidate();
-                              webView.evaluateJavascript(
-                                  "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
-                                  null);
-                          }
-                      }, 600);
+                      /* v2.1.31: the delayed step after the
+                         return. On TV it is a full page reload.
+                         The exit trace (v2.1.28) proved the
+                         player closes completely and this resume
+                         runs, yet the TV still came back black
+                         through every repaint forcing — WebView
+                         resume, invalidate, and the visibility
+                         cycle that used to be the only step here —
+                         while the page reload in the page's own
+                         Back handler escaped the black screen
+                         every time. So the TV return now does
+                         deliberately what that escape did by
+                         hand: reload, and let the fresh page
+                         rebuild the library from the persisted
+                         records. The reload is posted 600 ms
+                         out, after the outcome delivery above
+                         has run; the one DOM-only outcome is
+                         stashed and re-delivered by
+                         onPageFinished. It cannot loop: this
+                         branch runs only under the
+                         nativePlayerLaunched gate, which was
+                         cleared on entry, and a WebView reload
+                         does not re-enter onResume. On handheld
+                         the v2.1.28 re-assert below runs
+                         unchanged — cycle the WebView's
+                         visibility to force a fresh compositor
+                         frame and re-run the library show
+                         (showScreen is idempotent, so a return
+                         that already landed simply lands
+                         again). */
+                      if (isTV) {
+                          mainHandler.postDelayed(new Runnable() {
+                              @Override public void run() {
+                                  if (webView == null) return;
+                                  webView.reload();
+                              }
+                          }, 600);
+                      } else {
+                          mainHandler.postDelayed(new Runnable() {
+                              @Override public void run() {
+                                  if (webView == null) return;
+                                  webView.setVisibility(View.INVISIBLE);
+                                  webView.setVisibility(View.VISIBLE);
+                                  webView.invalidate();
+                                  webView.evaluateJavascript(
+                                      "try{showScreen('library');setPlayingBridge(false);}catch(e){}",
+                                      null);
+                              }
+                          }, 600);
+                      }
                   }
                   /* Silent death: the player launched, but no outcome
                      was ever recorded and the marker is still there
