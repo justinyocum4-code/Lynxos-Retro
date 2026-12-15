@@ -1,7 +1,10 @@
 package com.lynxosretro.app
 
 import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
@@ -110,6 +113,10 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // ran dry and the track crackled (static). 24 batches is
         // ~400 ms of cushion, matched to the track buffer below.
         private const val AUDIO_QUEUE_MAX_BATCHES = 24
+        // TV audio output rate (v2.1.21): on a TV the track is
+        // built at this standard rate and the core's batches are
+        // resampled up to it (see startAudio / resampleBatch).
+        private const val TV_OUTPUT_SAMPLE_RATE = 48000
         private const val Z_TAP_MS = 100L
         // A TalkBack double-tap (click) cannot hold a button, so it
         // does a short timed tap instead of a hold.
@@ -175,6 +182,35 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // UI thread (startAudio), read on the core thread (rate check).
     @Volatile
     private var currentAudioRate = 0
+    // v2.1.21: set in onCreate by the same UiModeManager check
+    // MainActivity and the main player run. On a TV the audio
+    // track runs at the standard 48000 Hz and the core's batches
+    // are resampled to it (see startAudio); handheld runs the
+    // track at the core's own rate, exactly as before.
+    private var isTvDevice = false
+    // The core's rate (in) and the track's rate (out) for the
+    // current track. Written on the UI thread (startAudio), read
+    // on the core thread (resampleBatch's conversion decision).
+    // Equal on handheld; on a TV out is TV_OUTPUT_SAMPLE_RATE.
+    @Volatile
+    private var audioInRate = 0
+    @Volatile
+    private var audioOutRate = 0
+    // Resampler state (v2.1.21): touched ONLY on the core thread
+    // (resampleBatch), like the diag window counters below.
+    // rsPhase is the fractional input position of the next output
+    // frame, carried across batches so the conversion is one
+    // continuous stream (no per-batch click, no drift); rsPrev
+    // is the previous batch's last frame, the interpolation
+    // neighbour for positions just before a batch's first frame.
+    // rsInRate/rsOutRate record the rates this state belongs to;
+    // a change (track reopen, rate renegotiation) resets the
+    // phase on the next batch.
+    private var rsInRate = 0
+    private var rsOutRate = 0
+    private var rsPhase = 0.0
+    private var rsPrevL = 0
+    private var rsPrevR = 0
     // Audio diagnostics (v1.4.11): counted on the core/audio
     // threads, sampled once a second for the page's audio line.
     private val audioBatchesReceived = AtomicLong(0)
@@ -396,11 +432,77 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             if (a > peak) peak = a
         }
         if (peak > 0) diagPeakAbs.accumulateAndGet(peak) { a, b -> maxOf(a, b) }
+        // v2.1.21: on a TV the batch is converted to the track's
+        // 48000 Hz before it queues (the peak above stays an
+        // input-side measurement). Handheld: resampleBatch
+        // returns the batch untouched.
+        val outBatch = resampleBatch(samples, frames)
         synchronized(audioLock) {
             while (audioQueue.size >= AUDIO_QUEUE_MAX_BATCHES) audioQueue.removeFirst()
-            audioQueue.addLast(samples)
+            audioQueue.addLast(outBatch)
             audioLock.notifyAll()
         }
+    }
+
+    /** TV sample-rate conversion (v2.1.21): linear-interpolation
+     * resample of one core batch from the core's rate to the
+     * track's rate. Called on the core thread from onAudioBatch.
+     * Returns the input array untouched whenever no conversion
+     * applies (handheld, or the rates already match), so the
+     * handheld path is byte-identical to before.
+     *
+     * The stream is continuous across batches: rsPhase is the
+     * fractional input position of the next output frame,
+     * measured against a virtual stream whose frame -1 is the
+     * previous batch's last frame (rsPrev). An output frame is
+     * emitted only while both interpolation neighbours exist in
+     * that stream, so a position near a batch's end waits for the
+     * next batch's first frame instead of guessing — no
+     * per-batch click, and the carried phase means no drift.
+     * (rsPhase provably stays in [-1, step) across batches, so
+     * frame -1 is the only history ever needed.) */
+    private fun resampleBatch(samples: ShortArray, frames: Int): ShortArray {
+        val inRate = audioInRate
+        val outRate = audioOutRate
+        if (inRate <= 0 || outRate <= 0 || inRate == outRate || frames <= 0) return samples
+        if (rsInRate != inRate || rsOutRate != outRate) {
+            rsInRate = inRate
+            rsOutRate = outRate
+            rsPhase = 0.0
+            rsPrevL = 0
+            rsPrevR = 0
+        }
+        val step = inRate.toDouble() / outRate.toDouble()
+        // Output frames this batch can complete: positions from
+        // rsPhase while pos < frames - 1. Slightly over-allocate
+        // and trim to the exact count at the end.
+        val capacity = ((frames - rsPhase) / step).toInt() + 2
+        val out = ShortArray(maxOf(capacity, 1) * 2)
+        var outFrames = 0
+        var pos = rsPhase
+        while (pos < frames - 1) {
+            val i = Math.floor(pos).toInt()
+            val frac = (pos - i).toFloat()
+            val aL: Int
+            val aR: Int
+            val bL: Int
+            val bR: Int
+            if (i < 0) {
+                aL = rsPrevL; aR = rsPrevR
+                bL = samples[0].toInt(); bR = samples[1].toInt()
+            } else {
+                aL = samples[i * 2].toInt(); aR = samples[i * 2 + 1].toInt()
+                bL = samples[i * 2 + 2].toInt(); bR = samples[i * 2 + 3].toInt()
+            }
+            out[outFrames * 2] = (aL + ((bL - aL) * frac).toInt()).toShort()
+            out[outFrames * 2 + 1] = (aR + ((bR - aR) * frac).toInt()).toShort()
+            outFrames++
+            pos += step
+        }
+        rsPhase = pos - frames
+        rsPrevL = samples[(frames - 1) * 2].toInt()
+        rsPrevR = samples[(frames - 1) * 2 + 1].toInt()
+        return if (outFrames * 2 == out.size) out else out.copyOf(outFrames * 2)
     }
 
     /** The audio drain thread (v1.4.11): takes batches off the queue
@@ -580,6 +682,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             return
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // TV detection (v2.1.21): the same UiModeManager check
+        // MainActivity and the main player run in their onCreate.
+        try {
+            val um = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+            isTvDevice = um != null &&
+                um.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+        } catch (e: Exception) {
+            isTvDevice = false
+        }
         val root = FrameLayout(this)
         rootLayout = root
         root.setBackgroundColor(Color.BLACK)
@@ -725,7 +836,13 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                         val peakAbs = diagPeakAbs.getAndSet(0)
                         val avgRunMs = if (diagFramesRun > 0) runFrameNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
                         val avgRestMs = if (diagFramesRun > 0) restNanosTotal.toDouble() / diagFramesRun / 1_000_000.0 else 0.0
-                        val diag = "Nintendo 64 sound report: $gameTitle, $actualFps frames a second, $batchesPerSec audio batches a second, $avgBatch frames per batch, $currentAudioRate Hz, peak=$peakAbs, $audioUnderrunsTotal underruns."
+                        // v2.1.21: on a TV the line also states
+                        // the output rate, so the reading itself
+                        // proves the 48000 Hz conversion is
+                        // active. Handheld wording is unchanged.
+                        val rateText = if (isTvDevice && audioOutRate > 0 && audioOutRate != currentAudioRate)
+                            "$currentAudioRate Hz in, $audioOutRate Hz out" else "$currentAudioRate Hz"
+                        val diag = "Nintendo 64 sound report: $gameTitle, $actualFps frames a second, $batchesPerSec audio batches a second, $avgBatch frames per batch, $rateText, peak=$peakAbs, $audioUnderrunsTotal underruns."
                         Log.i(TAG, "audio diag: $diag run ${String.format(Locale.US, "%.1f", avgRunMs)} ms, rest ${String.format(Locale.US, "%.1f", avgRestMs)} ms")
                         reportAudioDiag(diag)
                         diagFramesRun = 0
@@ -888,15 +1005,30 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             } catch (e: Exception) {
             }
             audioTrack = null
+            // v2.1.21: the track's rate. Handheld: the core's own
+            // rate, as always. TV: the standard 48000 Hz, with
+            // resampleBatch converting every batch from the core's
+            // rate to this one — the TV's HDMI audio chain stays
+            // silent at the N64 cores' native 32040 Hz even though
+            // the samples themselves are loud (v2.1.20's sound
+            // report on the TV: peak 24398, 0 underruns, nothing
+            // heard), while the phone plays the same rate fine.
+            // Every rate-dependent size below — the minimum
+            // buffer, the 400 ms floor, the 200 ms silence
+            // prefill — is computed from the OUTPUT rate, the
+            // rate the track actually runs at.
+            val outRate = if (isTvDevice) TV_OUTPUT_SAMPLE_RATE else sampleRate
+            audioInRate = sampleRate
+            audioOutRate = outRate
             val minBuf = AudioTrack.getMinBufferSize(
-                sampleRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                outRate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
             audioTrack = AudioTrack.Builder()
                 .setAudioAttributes(AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build())
                 .setAudioFormat(AudioFormat.Builder()
-                    .setSampleRate(sampleRate)
+                    .setSampleRate(outRate)
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                     .build())
@@ -910,7 +1042,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 // from nominal), and 200 ms ran dry often enough to
                 // crackle as static. 400 ms floor now, matched by
                 // the deeper queue above.
-                .setBufferSizeInBytes(Math.max(minBuf * 8, sampleRate * 8 / 5))
+                .setBufferSizeInBytes(Math.max(minBuf * 8, outRate * 8 / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             currentAudioRate = sampleRate
@@ -920,7 +1052,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             // underruns on the very first sound. The write returns
             // at once (the buffer is empty), so this does not
             // stall the UI thread.
-            val silence = ShortArray(sampleRate / 5 * 2)
+            val silence = ShortArray(outRate / 5 * 2)
             audioTrack?.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
             audioTrack?.play()
             startAudioDrain()
