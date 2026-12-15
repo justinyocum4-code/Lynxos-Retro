@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.26'
+        default: '2.1.27'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '88'
+        default: '89'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Missing cover art is hunted down: more game names now match their box art.'
+        default: 'Every system gets the game menu: pause, save, load, restart and exit, opened by pressing Start and Select together.'
 
 jobs:
   build:
@@ -730,6 +730,23 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* In-game menu outcomes, main player (v2.1.27):
+                 the same one-line record for the main player's
+                 new in-game menu (every system except Nintendo
+                 64 and DS), persisted by
+                 MainActivity.reportMainMenuOutcome so the
+                 Kotlin player can call it exactly like the N64
+                 player calls reportN64MenuOutcome above. */
+              private static final String MAIN_MENU_OUTCOME_KEY = "lastMainMenuOutcome";
+              public static void reportMainMenuOutcome(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(MAIN_MENU_OUTCOME_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Controller key check (v2.1.24): two one-line
                  records that localise a dead controller button
                  to a layer. The guard's line is written by
@@ -1059,6 +1076,27 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(N64_MENU_OUTCOME_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* In-game menu outcomes, main player
+                     (v2.1.27): the latest main-player menu
+                     action's result line, persisted by
+                     MainActivity.reportMainMenuOutcome; the
+                     page reads it here and Dismiss clears it.
+                     Same pattern as the N64 line above. */
+                  @JavascriptInterface
+                  public String getLastMainMenuOutcome() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(MAIN_MENU_OUTCOME_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastMainMenuOutcome() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(MAIN_MENU_OUTCOME_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
