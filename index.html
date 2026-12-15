@@ -1134,25 +1134,33 @@
   // are the Settings row's tiles, calling the same functions
   // the menu called.
 
-  // Controller glyphs: simple white line shapes, one per
-  // console, drawn on the tile. Decorative only — the tile's
-  // aria-label names the console and its game count.
+  // Controller glyphs: simple line shapes, one per console,
+  // drawn on the tile. Decorative only — the tile's aria-label
+  // names the console and its game count. v2.1.29: the system
+  // glyphs are colored after each console's real controller —
+  // bodies in believable grays/blacks, the distinctive parts
+  // (buttons, screens, accents) in the console's own colors,
+  // reusing the touch pads' hexes where the app defines them
+  // (red #E5484D, green #3BB273, blue #4C7DD9, pink #E58BB1,
+  // gold #FFD700). Only fills and strokes changed; the shapes
+  // and layout are the v2.1.19 originals, the tiles stay
+  // charcoal, and the Settings glyphs below stay white.
   function tvGlyph(inner) {
     return '<svg viewBox="0 0 120 84" fill="none" stroke="#F2F2F2" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + inner + '</svg>';
   }
   var TV_SYSTEM_GLYPHS = {
-    nes: '<rect x="10" y="24" width="100" height="38" rx="6"/><path d="M36 34v18M27 43h18"/><circle cx="82" cy="47" r="5"/><circle cx="98" cy="47" r="5"/><path d="M56 52h10"/>',
-    snes: '<rect x="8" y="24" width="104" height="38" rx="17"/><path d="M34 34v18M25 43h18"/><circle cx="88" cy="35" r="4"/><circle cx="99" cy="43" r="4"/><circle cx="88" cy="51" r="4"/><circle cx="77" cy="43" r="4"/>',
-    gb: '<rect x="38" y="6" width="44" height="72" rx="7"/><rect x="47" y="15" width="26" height="21"/><path d="M53 50v14M46 57h14"/><circle cx="71" cy="52" r="4"/><circle cx="71" cy="63" r="4"/>',
-    gbc: '<rect x="38" y="6" width="44" height="72" rx="7"/><rect x="47" y="15" width="26" height="21"/><path d="M53 50v14M46 57h14"/><circle cx="71" cy="52" r="4"/><circle cx="71" cy="63" r="4"/><circle cx="60" cy="73" r="2" fill="#F2F2F2" stroke="none"/>',
-    gba: '<rect x="6" y="25" width="108" height="36" rx="16"/><rect x="47" y="33" width="26" height="20"/><path d="M26 36v14M19 43h14"/><circle cx="93" cy="38" r="4"/><circle cx="101" cy="48" r="4"/>',
-    segaMD: '<circle cx="60" cy="43" r="31"/><path d="M38 35v16M30 43h16"/><circle cx="80" cy="36" r="4"/><circle cx="90" cy="43" r="4"/><circle cx="80" cy="50" r="4"/>',
-    segaMS: '<rect x="12" y="25" width="96" height="36" rx="5"/><path d="M36 35v16M28 43h16"/><rect x="72" y="36" width="11" height="11"/><rect x="90" y="36" width="11" height="11"/>',
-    segaGG: '<rect x="4" y="21" width="112" height="44" rx="20"/><rect x="45" y="31" width="30" height="24"/><path d="M24 36v14M17 43h14"/><circle cx="97" cy="38" r="4"/><circle cx="104" cy="49" r="4"/>',
-    atari2600: '<path d="M28 64h64l7 13H21z"/><path d="M60 64V38"/><circle cx="60" cy="31" r="7"/><circle cx="85" cy="69" r="3" fill="#F2F2F2" stroke="none"/>',
-    nds: '<rect x="34" y="7" width="52" height="29" rx="4"/><rect x="34" y="48" width="52" height="29" rx="4"/><path d="M34 42h52"/><rect x="48" y="14" width="24" height="15"/><path d="M44 60v10M39 65h10"/><circle cx="76" cy="62" r="3"/>',
-    psx: '<path d="M20 25h80v13l-9 25c-1 4-7 5-9 1l-7-17H45l-7 17c-2 4-8 3-9-1l-9-25z"/><path d="M36 32v12M30 38h12"/><circle cx="86" cy="33" r="4"/><circle cx="95" cy="40" r="4"/><circle cx="77" cy="40" r="4"/><circle cx="86" cy="47" r="4"/>',
-    n64: '<path d="M16 24h88v14c0 7-5 11-11 15l-5 16c-1 4-7 4-9 0l-6-14c-2-5-9-5-11 0l-6 14c-2 4-8 4-9 0l-5-16c-6-4-11-8-11-15z"/><circle cx="60" cy="33" r="6"/><circle cx="88" cy="30" r="3"/><circle cx="97" cy="36" r="3"/><path d="M30 30v10M25 35h10"/>'
+    nes: '<rect x="10" y="24" width="100" height="38" rx="6" fill="#C9C9CF" stroke="#7E7E88"/><path d="M36 34v18M27 43h18" stroke="#232327"/><circle cx="82" cy="47" r="5" fill="#E5484D" stroke="none"/><circle cx="98" cy="47" r="5" fill="#E5484D" stroke="none"/><path d="M56 52h10" stroke="#6E6E75"/>',
+    snes: '<rect x="8" y="24" width="104" height="38" rx="17" fill="#BDBDC8" stroke="#7A7A88"/><path d="M34 34v18M25 43h18" stroke="#2A2A30"/><circle cx="88" cy="35" r="4" fill="#4C7DD9" stroke="none"/><circle cx="99" cy="43" r="4" fill="#E5484D" stroke="none"/><circle cx="88" cy="51" r="4" fill="#FFD700" stroke="none"/><circle cx="77" cy="43" r="4" fill="#3BB273" stroke="none"/>',
+    gb: '<rect x="38" y="6" width="44" height="72" rx="7" fill="#C6C6C1" stroke="#83837E"/><rect x="47" y="15" width="26" height="21" fill="#9DB45C" stroke="#5A6644"/><path d="M53 50v14M46 57h14" stroke="#232327"/><circle cx="71" cy="52" r="4" fill="#9C3363" stroke="none"/><circle cx="71" cy="63" r="4" fill="#9C3363" stroke="none"/>',
+    gbc: '<rect x="38" y="6" width="44" height="72" rx="7" fill="#57B8B2" stroke="#2F7A76"/><rect x="47" y="15" width="26" height="21" fill="#9DB45C" stroke="#5A6644"/><path d="M53 50v14M46 57h14" stroke="#232327"/><circle cx="71" cy="52" r="4" fill="#9C3363" stroke="none"/><circle cx="71" cy="63" r="4" fill="#9C3363" stroke="none"/><circle cx="60" cy="73" r="2" fill="#E5484D" stroke="none"/>',
+    gba: '<rect x="6" y="25" width="108" height="36" rx="16" fill="#5A54A4" stroke="#38346E"/><rect x="47" y="33" width="26" height="20" fill="#A9BCC4" stroke="#38346E"/><path d="M26 36v14M19 43h14" stroke="#1F1F26"/><circle cx="93" cy="38" r="4" fill="#C9C9CF" stroke="none"/><circle cx="101" cy="48" r="4" fill="#C9C9CF" stroke="none"/>',
+    segaMD: '<circle cx="60" cy="43" r="31" fill="#2E2E33" stroke="#C23B2E"/><path d="M38 35v16M30 43h16" stroke="#C9C9CF"/><circle cx="80" cy="36" r="4" fill="#E8E8EC" stroke="none"/><circle cx="90" cy="43" r="4" fill="#E8E8EC" stroke="none"/><circle cx="80" cy="50" r="4" fill="#E8E8EC" stroke="none"/>',
+    segaMS: '<rect x="12" y="25" width="96" height="36" rx="5" fill="#2E2E33" stroke="#55555E"/><path d="M36 35v16M28 43h16" stroke="#C9C9CF"/><rect x="72" y="36" width="11" height="11" fill="#E5484D" stroke="none"/><rect x="90" y="36" width="11" height="11" fill="#E5484D" stroke="none"/>',
+    segaGG: '<rect x="4" y="21" width="112" height="44" rx="20" fill="#2E2E33" stroke="#55555E"/><rect x="45" y="31" width="30" height="24" fill="#45A29C" stroke="#2F7A76"/><path d="M24 36v14M17 43h14" stroke="#C9C9CF"/><circle cx="97" cy="38" r="4" fill="#45A29C" stroke="none"/><circle cx="104" cy="49" r="4" fill="#45A29C" stroke="none"/>',
+    atari2600: '<path d="M28 64h64l7 13H21z" fill="#33333A" stroke="#D97C2B"/><path d="M60 64V38" stroke="#17171B"/><circle cx="60" cy="31" r="7" fill="#232327" stroke="#55555E"/><circle cx="85" cy="69" r="3" fill="#E5484D" stroke="none"/>',
+    nds: '<rect x="34" y="7" width="52" height="29" rx="4" fill="#3A3A41" stroke="#6E6E77"/><rect x="34" y="48" width="52" height="29" rx="4" fill="#C9C9CF" stroke="#83838B"/><path d="M34 42h52" stroke="#6E6E77"/><rect x="48" y="14" width="24" height="15" fill="#A9BCC4" stroke="#55555E"/><path d="M44 60v10M39 65h10" stroke="#2A2A30"/><circle cx="76" cy="62" r="3" fill="#2A2A30" stroke="none"/>',
+    psx: '<path d="M20 25h80v13l-9 25c-1 4-7 5-9 1l-7-17H45l-7 17c-2 4-8 3-9-1l-9-25z" fill="#C9C9CF" stroke="#7E7E88"/><path d="M36 32v12M30 38h12" stroke="#2A2A30"/><circle cx="86" cy="33" r="4" fill="#3BB273" stroke="none"/><circle cx="95" cy="40" r="4" fill="#E5484D" stroke="none"/><circle cx="77" cy="40" r="4" fill="#E58BB1" stroke="none"/><circle cx="86" cy="47" r="4" fill="#4C7DD9" stroke="none"/>',
+    n64: '<path d="M16 24h88v14c0 7-5 11-11 15l-5 16c-1 4-7 4-9 0l-6-14c-2-5-9-5-11 0l-6 14c-2 4-8 4-9 0l-5-16c-6-4-11-8-11-15z" fill="#B9B9C0" stroke="#7A7A84"/><circle cx="60" cy="33" r="6" fill="#7A7A84" stroke="#2A2A30"/><circle cx="88" cy="30" r="3" fill="#FFD700" stroke="none"/><circle cx="97" cy="36" r="3" fill="#3BB273" stroke="none"/><path d="M30 30v10M25 35h10" stroke="#2A2A30"/>'
   };
   var TV_SETTING_GLYPHS = {
     rescan: '<path d="M90 28a27 27 0 1 0 6 17"/><path d="M97 12v17H80"/>',
