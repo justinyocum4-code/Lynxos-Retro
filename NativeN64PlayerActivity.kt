@@ -20,11 +20,13 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RelativeLayout
+import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.io.FileOutputStream
@@ -117,6 +119,32 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         // built at this standard rate and the core's batches are
         // resampled up to it (see startAudio / resampleBatch).
         private const val TV_OUTPUT_SAMPLE_RATE = 48000
+        // In-game menu core commands (v2.1.23): set by the menu
+        // on the UI thread, consumed by the core thread at the
+        // top of its frame loop — serialize / unserialize /
+        // reset are core calls and may only run there.
+        private const val CMD_NONE = 0
+        private const val CMD_SAVE = 1
+        private const val CMD_LOAD = 2
+        private const val CMD_RESET = 3
+        // Gamepad right stick past this deflection presses the
+        // matching C button; the left trigger axis past this
+        // presses Z (v2.1.23).
+        private const val PAD_AXIS_THRESHOLD = 0.5f
+        // Keycodes only a gamepad sends (the TV remote never
+        // emits them). An event carrying one is treated as a
+        // gamepad event even if its source flags are odd, so a
+        // pad whose events arrive with a plain keyboard source
+        // still maps.
+        private val GAMEPAD_BUTTON_CODES = setOf(
+            KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
+            KeyEvent.KEYCODE_BUTTON_C, KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_Z,
+            KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1,
+            KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2,
+            KeyEvent.KEYCODE_BUTTON_THUMBL, KeyEvent.KEYCODE_BUTTON_THUMBR,
+            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT,
+            KeyEvent.KEYCODE_BUTTON_MODE)
         private const val Z_TAP_MS = 100L
         // A TalkBack double-tap (click) cannot hold a button, so it
         // does a short timed tap instead of a hold.
@@ -260,6 +288,44 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     // RetroPad buttons currently pressed by the D-pad, so refreshDpad
     // can release exactly those without touching gamepad buttons.
     private val dpadButtons = mutableSetOf<Int>()
+
+    // Gamepad D-pad state arriving as hat-axis motion (v2.1.23):
+    // the RetroPad ids the hat currently holds, so a motion event
+    // can release exactly those when the hat centres or moves.
+    private val hatPadActive = mutableSetOf<Int>()
+    // Gamepad C buttons currently held by the right stick
+    // (v2.1.23), tracked like the touch C buttons so each input
+    // releases exactly its own presses.
+    private val padCActive = mutableSetOf<Int>()
+    // Gamepad left trigger axis currently past the Z threshold.
+    private var padZDown = false
+    // Hat position last seen while the menu is open, so menu
+    // navigation steps once per push, not per motion event.
+    private var menuHatY = 0
+
+    // ----- In-game menu (v2.1.23) -----
+    // The full game path, kept as a field (onCreate only had it
+    // as a local) because the save-state file is keyed by it.
+    private var gameFilePath = ""
+    // True while the menu panel is open. The core thread parks
+    // on pauseLock instead of calling retro_run, so the game is
+    // genuinely paused; volatile because the UI thread writes it
+    // and the core thread reads it every loop pass.
+    @Volatile
+    private var menuOpen = false
+    private val pauseLock = Object()
+    // The pending menu core command (CMD_*), set on the UI
+    // thread, consumed on the core thread.
+    private val pendingCoreCommand = AtomicInteger(CMD_NONE)
+    private var menuPanel: LinearLayout? = null
+    private var menuStatusView: TextView? = null
+    private val menuButtons = mutableListOf<Button>()
+    private var menuFocusIndex = 0
+    // The latest menu outcome ("Saved ...", "No saved game
+    // yet ..."), kept so it can be shown again in the menu and
+    // read on the library screen afterwards (reportMenuOutcome).
+    @Volatile
+    private var lastMenuOutcome = ""
 
     private var backHeld = false
     private var backDownTime = 0L
@@ -409,6 +475,13 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
     private external fun nativeGetScreenReport(): String
     private external fun nativeSetButton(id: Int, pressed: Boolean)
     private external fun nativeSetAnalog(index: Int, x: Int, y: Int)
+    // In-game menu core calls (v2.1.23): invoked ONLY from the
+    // core thread, via the menu command queue (see the frame
+    // loop). nativeSerialize returns null when the core cannot
+    // produce a state.
+    private external fun nativeReset()
+    private external fun nativeSerialize(): ByteArray?
+    private external fun nativeUnserialize(data: ByteArray): Boolean
     private external fun nativeGetLastError(): String
     private external fun nativeGetVideoCallbacks(): Long
     private external fun nativeGetFramesPresented(): Long
@@ -697,6 +770,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             finish()
             return
         }
+        gameFilePath = gamePath
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         // TV detection (v2.1.21): the same UiModeManager check
         // MainActivity and the main player run in their onCreate.
@@ -740,6 +814,7 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         root.addView(surfaceView, FrameLayout.LayoutParams(fitW, fitH, Gravity.CENTER))
         setContentView(root)
         addTouchOverlay(root)
+        buildGameMenu(root)
 
         // The core thread does everything: load, run the frame loop,
         // and close the bridge when it ends. The EGL context lives on
@@ -803,6 +878,32 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
                 var runFrameNanosTotal = 0L
                 var restNanosTotal = 0L
                 while (running.get()) {
+                    // In-game menu (v2.1.23): a queued menu
+                    // command runs HERE, on the core thread —
+                    // serialize / unserialize / reset are core
+                    // calls and may only run on the thread that
+                    // calls retro_run, between frames. Then,
+                    // while the menu is open, the loop parks on
+                    // pauseLock instead of running frames: the
+                    // game is genuinely paused, not just covered.
+                    // The wait re-checks every 50 ms so a queued
+                    // command or the player closing is picked up
+                    // promptly even without the notify.
+                    val menuCmd = pendingCoreCommand.getAndSet(CMD_NONE)
+                    if (menuCmd != CMD_NONE) executeCoreCommand(menuCmd)
+                    if (menuOpen) {
+                        synchronized(pauseLock) {
+                            while (menuOpen && running.get() &&
+                                pendingCoreCommand.get() == CMD_NONE) {
+                                try {
+                                    pauseLock.wait(50)
+                                } catch (e: InterruptedException) {
+                                    break
+                                }
+                            }
+                        }
+                        continue
+                    }
                     val t0 = System.nanoTime()
                     if (!nativeRunFrame()) {
                         val reason = nativeGetLastError()
@@ -1097,16 +1198,22 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         else -> null
     }
 
-    /** Standard gamepad key -> RetroPad button, no rotation. The
-     * Switch controller's A/B read swapped against their labels on
-     * Android; a remap can fix that if it feels wrong. */
+    /** Standard gamepad key -> RetroPad button, no rotation
+     * (v2.1.23 mapping, Justin's Oilsky in XInput mode): the face
+     * buttons keep their physical layout — A (bottom) is N64 A,
+     * B (right) is N64 B, X (left) is C-Left, Y (top) is C-Up;
+     * the right stick covers the other two C buttons (see
+     * onGenericMotionEvent). SELECT is not here: it opens the
+     * in-game menu (handled in dispatchKeyEvent), and N64 L
+     * lives on L1 alone. The Switch controller's A/B read
+     * swapped against their labels on Android; a remap can fix
+     * that if it feels wrong. */
     private fun mapGamepadKey(code: Int): Int? = when (code) {
         KeyEvent.KEYCODE_BUTTON_A -> JP_B // N64 A
         KeyEvent.KEYCODE_BUTTON_B -> JP_Y // N64 B
-        KeyEvent.KEYCODE_BUTTON_X -> JP_X // C-Up
-        KeyEvent.KEYCODE_BUTTON_Y -> JP_A // C-Down
+        KeyEvent.KEYCODE_BUTTON_X -> JP_L // C-Left
+        KeyEvent.KEYCODE_BUTTON_Y -> JP_X // C-Up
         KeyEvent.KEYCODE_BUTTON_START -> JP_START
-        KeyEvent.KEYCODE_BUTTON_SELECT -> JP_SELECT // N64 L
         KeyEvent.KEYCODE_BUTTON_L1 -> JP_SELECT // N64 L
         KeyEvent.KEYCODE_BUTTON_R1 -> JP_R2 // N64 R
         KeyEvent.KEYCODE_BUTTON_L2 -> JP_L2 // N64 Z
@@ -1187,20 +1294,81 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         val src = event.source
         val isStick = (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
             (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-        if (isStick && event.action == MotionEvent.ACTION_MOVE) {
-            val lx = axisToStick(event.getAxisValue(MotionEvent.AXIS_X))
-            val ly = axisToStick(event.getAxisValue(MotionEvent.AXIS_Y))
-            val rx = axisToStick(event.getAxisValue(MotionEvent.AXIS_Z))
-            val ry = axisToStick(event.getAxisValue(MotionEvent.AXIS_RZ))
-            nativeSetAnalog(0, lx, ly)
-            nativeSetAnalog(1, rx, ry)
+        if (!isStick || event.action != MotionEvent.ACTION_MOVE) {
+            return super.onGenericMotionEvent(event)
+        }
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        if (menuOpen) {
+            // Menu navigation by hat (v2.1.23): one step per
+            // push — act only on the push that leaves centre.
+            val hy = when {
+                hatY < -PAD_AXIS_THRESHOLD -> -1
+                hatY > PAD_AXIS_THRESHOLD -> 1
+                else -> 0
+            }
+            if (hy != 0 && menuHatY == 0) {
+                focusMenuItem(menuFocusIndex + hy)
+            }
+            menuHatY = hy
             return true
         }
-        return super.onGenericMotionEvent(event)
+        // Left stick: the N64 analog stick, with the existing
+        // dead zone.
+        val lx = axisToStick(event.getAxisValue(MotionEvent.AXIS_X))
+        val ly = axisToStick(event.getAxisValue(MotionEvent.AXIS_Y))
+        nativeSetAnalog(0, lx, ly)
+        // D-pad as hat axes (v2.1.23): Xbox-style pads report
+        // the D-pad here, not as key events — until now nothing
+        // read the hat, so a gamepad's D-pad did nothing in
+        // this player. Tracked as its own set, like the touch
+        // C buttons, so the hat releases exactly its own
+        // presses.
+        val newHat = mutableSetOf<Int>()
+        if (hatX < -PAD_AXIS_THRESHOLD) newHat.add(JP_LEFT)
+        if (hatX > PAD_AXIS_THRESHOLD) newHat.add(JP_RIGHT)
+        if (hatY < -PAD_AXIS_THRESHOLD) newHat.add(JP_UP)
+        if (hatY > PAD_AXIS_THRESHOLD) newHat.add(JP_DOWN)
+        for (id in hatPadActive) if (id !in newHat) nativeSetButton(id, false)
+        for (id in newHat) if (id !in hatPadActive) nativeSetButton(id, true)
+        hatPadActive.clear()
+        hatPadActive.addAll(newHat)
+        // Right stick: the C buttons (v2.1.23). Past the
+        // threshold a direction holds its C button digitally,
+        // completing the face buttons' X = C-Left / Y = C-Up.
+        // (The analog right stick, index 1, is no longer
+        // written from the gamepad; it stays with the remote's
+        // Back-held D-pad and the touch C cross, as before.)
+        val rx = event.getAxisValue(MotionEvent.AXIS_Z)
+        val ry = event.getAxisValue(MotionEvent.AXIS_RZ)
+        val newC = mutableSetOf<Int>()
+        if (rx < -PAD_AXIS_THRESHOLD) newC.add(JP_L) // C-Left
+        if (rx > PAD_AXIS_THRESHOLD) newC.add(JP_R) // C-Right
+        if (ry < -PAD_AXIS_THRESHOLD) newC.add(JP_X) // C-Up
+        if (ry > PAD_AXIS_THRESHOLD) newC.add(JP_A) // C-Down
+        for (id in padCActive) if (id !in newC) nativeSetButton(id, false)
+        for (id in newC) if (id !in padCActive) nativeSetButton(id, true)
+        padCActive.clear()
+        padCActive.addAll(newC)
+        // Left trigger axis: Z (v2.1.23), for pads that report
+        // the triggers as axes instead of the L2 key event.
+        val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE))
+        val zNow = lt > PAD_AXIS_THRESHOLD
+        if (zNow != padZDown) {
+            padZDown = zNow
+            nativeSetButton(JP_L2, zNow)
+        }
+        return true
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
+        // In-game menu (v2.1.23): while it is open, keys drive
+        // the menu, never the game. This branch comes before
+        // the Back handling, so Back closes the menu instead of
+        // tapping Z or starting the hold-to-exit timer.
+        if (menuOpen) return handleMenuKey(event, code)
         if (code == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 backHeld = true
@@ -1225,7 +1393,15 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             }
             return true
         }
-        if (isGamepad(event)) {
+        if (isGamepad(event) || GAMEPAD_BUTTON_CODES.contains(code)) {
+            // SELECT opens the in-game menu (v2.1.23): the one
+            // gamepad button that is not a game button.
+            if (code == KeyEvent.KEYCODE_BUTTON_SELECT) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    openMenu()
+                }
+                return true
+            }
             val button = mapGamepadKey(code)
             if (button != null) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -1265,6 +1441,301 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // ---------- In-game menu (v2.1.23) ----------
+
+    /** Key handling while the in-game menu is open. The
+     * gamepad drives it directly: D-pad steps, A chooses, B or
+     * SELECT resumes. The TV remote drives it in the same
+     * sideways hold as the game: the key that means game Up
+     * (DPAD_RIGHT) steps up the list, game Down (DPAD_LEFT)
+     * steps down, OK chooses, Back resumes. Volume keys pass
+     * through untouched; everything else is swallowed, so no
+     * press can leak into the paused game. */
+    private fun handleMenuKey(event: KeyEvent, code: Int): Boolean {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            code == KeyEvent.KEYCODE_MUTE) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val pad = isGamepad(event) || GAMEPAD_BUTTON_CODES.contains(code)
+            when {
+                pad && code == KeyEvent.KEYCODE_DPAD_UP -> focusMenuItem(menuFocusIndex - 1)
+                pad && code == KeyEvent.KEYCODE_DPAD_DOWN -> focusMenuItem(menuFocusIndex + 1)
+                pad && code == KeyEvent.KEYCODE_BUTTON_A -> clickMenuItem()
+                pad && (code == KeyEvent.KEYCODE_BUTTON_B ||
+                    code == KeyEvent.KEYCODE_BUTTON_SELECT) -> closeMenu()
+                !pad && code == KeyEvent.KEYCODE_DPAD_RIGHT -> focusMenuItem(menuFocusIndex - 1)
+                !pad && code == KeyEvent.KEYCODE_DPAD_LEFT -> focusMenuItem(menuFocusIndex + 1)
+                !pad && (code == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    code == KeyEvent.KEYCODE_ENTER) -> clickMenuItem()
+                !pad && code == KeyEvent.KEYCODE_BACK -> closeMenu()
+            }
+        }
+        return true
+    }
+
+    /** Releases every input this player may currently hold:
+     * used when the menu opens, so no button or stick
+     * direction stays pressed behind it. Each source releases
+     * exactly its own presses, the rule the refresh functions
+     * already follow; a Back hold in progress is cancelled
+     * too, so its exit timer cannot fire behind the menu. */
+    private fun releaseAllGameInput() {
+        for ((_, id) in downMap) nativeSetButton(id, false)
+        downMap.clear()
+        remoteDpadHeld.clear()
+        touchDpadHeld.clear()
+        refreshDpad()
+        touchCHeld.clear()
+        refreshTouchC()
+        for (id in hatPadActive) nativeSetButton(id, false)
+        hatPadActive.clear()
+        for (id in padCActive) nativeSetButton(id, false)
+        padCActive.clear()
+        if (padZDown) {
+            padZDown = false
+            nativeSetButton(JP_L2, false)
+        }
+        nativeSetAnalog(0, 0, 0)
+        nativeSetAnalog(1, 0, 0)
+        backHeld = false
+        backChordUsed = false
+        mainHandler.removeCallbacks(exitRunnable)
+    }
+
+    /** Builds the menu panel (hidden) over the game: real
+     * Android views — a title, a status line and five large
+     * buttons in the app's charcoal and gold — so TalkBack can
+     * focus and read every item. No canvas drawing, no speech.
+     * Built once in onCreate; only shown and hidden after. */
+    private fun buildGameMenu(root: FrameLayout) {
+        val panel = LinearLayout(this)
+        panel.orientation = LinearLayout.VERTICAL
+        val bg = GradientDrawable()
+        bg.cornerRadius = dp(16).toFloat()
+        bg.setColor(Color.parseColor("#F226262B"))
+        bg.setStroke(dp(2), Color.parseColor("#FFD700"))
+        panel.background = bg
+        panel.setPadding(dp(28), dp(22), dp(28), dp(22))
+        panel.layoutParams = FrameLayout.LayoutParams(
+            dp(400), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        panel.visibility = View.GONE
+
+        val title = TextView(this)
+        title.text = "Game menu"
+        title.setTextColor(Color.parseColor("#FFD700"))
+        title.textSize = 24f
+        title.setPadding(0, 0, 0, dp(6))
+        panel.addView(title)
+
+        val status = TextView(this)
+        status.setTextColor(Color.parseColor("#F2F2F2"))
+        status.textSize = 17f
+        status.setPadding(0, 0, 0, dp(12))
+        panel.addView(status)
+        menuStatusView = status
+
+        val labels = listOf("Resume game", "Save game", "Load game",
+            "Restart game", "Exit game")
+        for ((index, label) in labels.withIndex()) {
+            val b = Button(this)
+            b.text = label
+            b.contentDescription = label
+            b.textSize = 21f
+            b.isFocusable = true
+            b.isClickable = true
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(60))
+            lp.topMargin = dp(6)
+            b.layoutParams = lp
+            setMenuButtonVisual(b, false)
+            b.setOnFocusChangeListener { v, hasFocus ->
+                if (hasFocus) {
+                    val i = menuButtons.indexOfFirst { it === v }
+                    if (i >= 0) {
+                        menuFocusIndex = i
+                        for (other in menuButtons) {
+                            setMenuButtonVisual(other, other === v)
+                        }
+                    }
+                }
+            }
+            b.setOnClickListener { onMenuItem(index) }
+            menuButtons.add(b)
+            panel.addView(b)
+        }
+        menuPanel = panel
+        root.addView(panel)
+    }
+
+    private fun setMenuButtonVisual(b: Button, focused: Boolean) {
+        val d = GradientDrawable()
+        d.cornerRadius = dp(10).toFloat()
+        if (focused) {
+            d.setColor(Color.parseColor("#FFD700"))
+            d.setStroke(dp(2), Color.BLACK)
+            b.setTextColor(Color.BLACK)
+        } else {
+            d.setColor(Color.argb(160, 24, 24, 24))
+            d.setStroke(dp(2), Color.parseColor("#FFD700"))
+            b.setTextColor(Color.parseColor("#F2F2F2"))
+        }
+        b.background = d
+    }
+
+    private fun focusMenuItem(index: Int) {
+        val n = menuButtons.size
+        if (n == 0) return
+        menuFocusIndex = ((index % n) + n) % n
+        val target = menuButtons[menuFocusIndex]
+        for (b in menuButtons) setMenuButtonVisual(b, b === target)
+        target.requestFocus()
+    }
+
+    private fun clickMenuItem() {
+        menuButtons.getOrNull(menuFocusIndex)?.performClick()
+    }
+
+    private fun setMenuStatus(text: String) {
+        menuStatusView?.text = text
+    }
+
+    /** Opens the in-game menu and pauses the game: held input
+     * is released, the panel shows with focus on Resume, the
+     * audio track pauses, and the core thread parks at the
+     * top of its loop until closeMenu. Only from a running
+     * game — SELECT during load does nothing. */
+    private fun openMenu() {
+        if (menuOpen || closed.get() || !running.get()) return
+        releaseAllGameInput()
+        menuOpen = true
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+        try { audioTrack?.pause() } catch (e: Exception) { }
+        menuHatY = 0
+        setMenuStatus(lastMenuOutcome)
+        menuPanel?.visibility = View.VISIBLE
+        focusMenuItem(0)
+    }
+
+    /** Closes the menu and resumes the game. */
+    private fun closeMenu() {
+        if (!menuOpen) return
+        menuOpen = false
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+        menuPanel?.visibility = View.GONE
+        menuHatY = 0
+        if (!closed.get()) {
+            try { audioTrack?.play() } catch (e: Exception) { }
+        }
+    }
+
+    private fun onMenuItem(index: Int) {
+        when (index) {
+            0 -> closeMenu()
+            1 -> {
+                setMenuStatus("Saving...")
+                queueCoreCommand(CMD_SAVE)
+            }
+            2 -> {
+                if (!stateFile().exists()) {
+                    val text = "No saved game yet for $gameTitle."
+                    lastMenuOutcome = text
+                    reportMenuOutcome(text)
+                    setMenuStatus(text)
+                } else {
+                    setMenuStatus("Loading the saved game...")
+                    queueCoreCommand(CMD_LOAD)
+                }
+            }
+            3 -> {
+                setMenuStatus("Restarting...")
+                queueCoreCommand(CMD_RESET)
+            }
+            4 -> {
+                closeMenu()
+                finishPlayer()
+            }
+        }
+    }
+
+    private fun queueCoreCommand(cmd: Int) {
+        pendingCoreCommand.set(cmd)
+        synchronized(pauseLock) { pauseLock.notifyAll() }
+    }
+
+    /** The one save-state file for the current game: in the
+     * app's files dir, named from the game's title plus a
+     * hash of its full path, so two games with the same title
+     * in different folders never share a state. */
+    private fun stateFile(): File {
+        val dir = File(filesDir, "n64-states").apply { mkdirs() }
+        val safe = gameTitle.replace(Regex("[^A-Za-z0-9]+"), "_").trim('_')
+            .ifEmpty { "game" }
+        val key = Integer.toHexString(gameFilePath.hashCode())
+        return File(dir, safe + "_" + key + ".state")
+    }
+
+    /** Runs one menu command. CORE THREAD ONLY — called from
+     * the frame loop's menu gate, between frames. The result
+     * is text: into the menu's status line while it is open,
+     * and onto the library screen afterwards through
+     * reportMenuOutcome. A failure is a sentence, never a
+     * crash of the loop. */
+    private fun executeCoreCommand(cmd: Int) {
+        try {
+            when (cmd) {
+                CMD_SAVE -> {
+                    val bytes = try { nativeSerialize() } catch (e: Throwable) { null }
+                    val text = if (bytes != null && bytes.isNotEmpty()) {
+                        try {
+                            stateFile().writeBytes(bytes)
+                            "Saved $gameTitle."
+                        } catch (e: Exception) {
+                            "Could not save $gameTitle."
+                        }
+                    } else {
+                        "Could not save $gameTitle."
+                    }
+                    menuCommandDone(text)
+                }
+                CMD_LOAD -> {
+                    val f = stateFile()
+                    val text = if (!f.exists()) {
+                        "No saved game yet for $gameTitle."
+                    } else {
+                        val bytes = try { f.readBytes() } catch (e: Exception) { null }
+                        val ok = bytes != null && bytes.isNotEmpty() &&
+                            try { nativeUnserialize(bytes) } catch (e: Throwable) { false }
+                        if (ok) "Loaded the saved game for $gameTitle."
+                        else "Could not load the saved game for $gameTitle."
+                    }
+                    menuCommandDone(text)
+                }
+                CMD_RESET -> {
+                    try { nativeReset() } catch (e: Throwable) { }
+                    menuCommandDone("Restarted $gameTitle.")
+                }
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "menu command failed", e)
+        }
+    }
+
+    private fun menuCommandDone(text: String) {
+        lastMenuOutcome = text
+        reportMenuOutcome(text)
+        runOnUiThread { if (menuOpen) setMenuStatus(text) }
+    }
+
+    /** Persist a menu outcome for the library screen, via
+     * MainActivity — the same prefs-backed pattern as the
+     * screen report and the audio diag line. */
+    private fun reportMenuOutcome(text: String) {
+        try { MainActivity.reportN64MenuOutcome(text) } catch (e: Exception) {
+            Log.w(TAG, "report menu outcome failed", e)
+        }
     }
 
     // ---------- On-screen touch controls (tablet) ----------
@@ -1508,6 +1979,10 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
 
     private fun finishPlayer() {
         if (closed.getAndSet(true)) return
+        // In-game menu (v2.1.23): unpark the core thread first,
+        // so the join below is prompt even if the menu is open.
+        menuOpen = false
+        synchronized(pauseLock) { pauseLock.notifyAll() }
         // Screen measurement (v2.1.14): persist this launch's
         // screen report before anything is torn down — but only
         // if the game actually ran, so a failed launch cannot

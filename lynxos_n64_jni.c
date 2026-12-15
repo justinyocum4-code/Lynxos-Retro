@@ -233,6 +233,12 @@ static bool (*g_retro_load_game)(const struct retro_game_info *game);
 static void (*g_retro_unload_game)(void);
 static void *(*g_retro_get_memory_data)(unsigned id);
 static size_t (*g_retro_get_memory_size)(unsigned id);
+/* Save states (v2.1.23): dlsym'd WITHOUT the fatal LOAD_SYM in
+ * nativeLoadCore — a core without them must still run; the JNI
+ * entry points below check for NULL and fail cleanly. */
+static size_t (*g_retro_serialize_size)(void);
+static bool (*g_retro_serialize)(void *data, size_t size);
+static bool (*g_retro_unserialize)(const void *data, size_t size);
 
 static void *g_core_handle;
 static bool g_core_loaded;
@@ -1694,6 +1700,13 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeLoadCore(JNIEnv *env, job
     LOAD_SYM(retro_get_memory_data);
     LOAD_SYM(retro_get_memory_size);
 #undef LOAD_SYM
+    /* Save states (v2.1.23): optional — see the declarations. */
+    g_retro_serialize_size = (size_t (*)(void))dlsym(g_core_handle, "retro_serialize_size");
+    g_retro_serialize = (bool (*)(void *, size_t))dlsym(g_core_handle, "retro_serialize");
+    g_retro_unserialize = (bool (*)(const void *, size_t))dlsym(g_core_handle, "retro_unserialize");
+    LOGI("save states: serialize_size=%p serialize=%p unserialize=%p",
+         (void *)g_retro_serialize_size, (void *)g_retro_serialize,
+         (void *)g_retro_unserialize);
     if (g_retro_api_version() != 1) {
         set_error("The game core uses an unknown interface version.");
         dlclose(g_core_handle);
@@ -2027,6 +2040,55 @@ Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeSetAnalog(JNIEnv *env, jo
         g_analog_rx = (int16_t)x;
         g_analog_ry = (int16_t)y;
     }
+}
+
+/* In-game menu core calls (v2.1.23): reset and save states.
+ * THREADING: the Kotlin player calls these ONLY from its core
+ * thread (the thread that calls retro_run), routed through its
+ * menu command queue — libretro core functions are not safe to
+ * call from the UI thread, and nothing here may run concurrently
+ * with retro_run. Each checks the loaded state and the optional
+ * serialize pointers, and fails cleanly (no crash) when a core
+ * cannot do what was asked. */
+JNIEXPORT void JNICALL
+Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeReset(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    if (!g_core_loaded || !g_game_loaded || g_shutdown) return;
+    if (g_retro_reset) g_retro_reset();
+}
+
+JNIEXPORT jbyteArray JNICALL
+Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeSerialize(JNIEnv *env, jobject thiz) {
+    (void)thiz;
+    if (!g_core_loaded || !g_game_loaded || g_shutdown) return NULL;
+    if (!g_retro_serialize_size || !g_retro_serialize) return NULL;
+    size_t size = g_retro_serialize_size();
+    if (size == 0) return NULL;
+    void *buf = malloc(size);
+    if (!buf) return NULL;
+    jbyteArray out = NULL;
+    if (g_retro_serialize(buf, size)) {
+        out = (*env)->NewByteArray(env, (jsize)size);
+        if (out) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)buf);
+    }
+    free(buf);
+    return out;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_lynxosretro_app_NativeN64PlayerActivity_nativeUnserialize(JNIEnv *env, jobject thiz,
+        jbyteArray data) {
+    (void)thiz;
+    if (!g_core_loaded || !g_game_loaded || g_shutdown) return JNI_FALSE;
+    if (!g_retro_unserialize || !data) return JNI_FALSE;
+    jsize len = (*env)->GetArrayLength(env, data);
+    if (len <= 0) return JNI_FALSE;
+    jbyte *bytes = (*env)->GetByteArrayElements(env, data, NULL);
+    if (!bytes) return JNI_FALSE;
+    bool ok = g_retro_unserialize(bytes, (size_t)len);
+    (*env)->ReleaseByteArrayElements(env, data, bytes, JNI_ABORT);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL
