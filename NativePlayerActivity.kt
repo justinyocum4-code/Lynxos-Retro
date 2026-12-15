@@ -142,6 +142,18 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // A TalkBack double-tap (click) cannot hold a button, so it
         // does a short timed tap instead of a hold.
         private const val TOUCH_TAP_MS = 150L
+        // v2.1.25: libretro ids the kmp JoypadButton table is not
+        // relied on for (only its members up to R2 were ever used
+        // by shipped code, so L3/R3 are spelled as raw ids), plus
+        // the two extra query shapes inputState answers. Values
+        // are libretro.h's own: L3 = 14, R3 = 15, the all-buttons
+        // mask query id = 256, and the analog device = 5 (index
+        // 0 = left stick, 1 = right stick; id 0 = X axis, 1 = Y
+        // axis; values -32767..32767).
+        private const val RP_L3 = 14
+        private const val RP_R3 = 15
+        private const val RP_JOYPAD_MASK = 256
+        private const val DEVICE_ANALOG = 5
     }
 
     private lateinit var surfaceView: SurfaceView
@@ -191,6 +203,47 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     private val pressed = Collections.synchronizedSet(mutableSetOf<Int>())
     // Android keyCode -> RetroPad button id, for keys currently down.
     private val downMap = mutableMapOf<Int, Int>()
+    // v2.1.25: how many input sources currently hold each
+    // RetroPad button (gamepad keys, the D-pad hat, the left
+    // stick's D-pad translation, the trigger axes, the touch
+    // pads, the remote). A button reaches the core while ANY
+    // source holds it and lifts only when the last one lets go,
+    // so one source's release can never cancel another source's
+    // press — a pad's D-pad, for instance, reports through the
+    // hat AND as key events at the same time. Every press and
+    // release below goes through these two in matched pairs.
+    private val holdCounts = mutableMapOf<Int, Int>()
+    private fun holdButton(id: Int) {
+        synchronized(pressed) {
+            val n = (holdCounts[id] ?: 0) + 1
+            holdCounts[id] = n
+            if (n == 1) pressed.add(id)
+        }
+    }
+    private fun releaseButton(id: Int) {
+        synchronized(pressed) {
+            val n = (holdCounts[id] ?: 0) - 1
+            if (n <= 0) {
+                holdCounts.remove(id)
+                pressed.remove(id)
+            } else {
+                holdCounts[id] = n
+            }
+        }
+    }
+    // The buttons each motion source currently holds, so a
+    // motion event releases exactly its own (see applyAxisSet).
+    private val hatHeld = mutableSetOf<Int>()
+    private val stickHeld = mutableSetOf<Int>()
+    private val trigHeld = mutableSetOf<Int>()
+    // Analog stick positions for the core's analog queries
+    // (PlayStation), -32767..32767. Written on the UI thread by
+    // onGenericMotionEvent, read on the emulation thread by
+    // inputState.
+    @Volatile private var analogLX = 0
+    @Volatile private var analogLY = 0
+    @Volatile private var analogRX = 0
+    @Volatile private var analogRY = 0
 
     private var backHeld = false
     private var backDownTime = 0L
@@ -614,6 +667,17 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 // Interpreting is slower but has no generated code
                 // to crash in.
                 "pcsx_rearmed_drc" -> "disabled"
+                // v2.1.25: a DualShock in port 1, so games that
+                // use the two sticks and the L3/R3 stick clicks
+                // can read them — the frontend now answers the
+                // analog queries and the gamepad map covers the
+                // clicks. The core default ("standard") leaves
+                // the sticks unreadable no matter what the pad
+                // sends. A small number of very early
+                // digital-only titles are documented to prefer
+                // a standard pad; the DualShock is the only way
+                // analog games work at all, so it wins.
+                "pcsx_rearmed_pad1type" -> "dualshock"
                 "pcsx_rearmed_neon_enhancement_enable" -> "disabled"
                 "pcsx_rearmed_neon_enhancement_texture" -> "disabled"
                 else -> null
@@ -711,7 +775,36 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
 
         override fun inputState(port: Int, device: Int, index: Int, id: Int): Short {
-            if (port != 0 || device != Device.JOYPAD) return 0
+            if (port != 0) return 0
+            if (device == DEVICE_ANALOG) {
+                // v2.1.25: the analog sticks — PlayStation's
+                // DualShock games read these. Compared as a raw
+                // libretro id on purpose: whether the kmp bridge
+                // forwards analog queries to this frontend at
+                // all is the bridge's own business; if it does,
+                // the values are here (index 0 = left stick,
+                // 1 = right; id 0 = X axis, 1 = Y axis).
+                val v = when (index) {
+                    0 -> if (id == 0) analogLX else if (id == 1) analogLY else 0
+                    1 -> if (id == 0) analogRX else if (id == 1) analogRY else 0
+                    else -> 0
+                }
+                return v.toShort()
+            }
+            if (device != Device.JOYPAD) return 0
+            if (id == RP_JOYPAD_MASK) {
+                // v2.1.25: the all-buttons-at-once query a core
+                // makes when the frontend offers input bitmasks
+                // (Genesis Plus GX takes this path when it can):
+                // bit n is RetroPad button n. Before this, the
+                // query fell through to the single-button check
+                // and answered 0 — no buttons at all.
+                var mask = 0
+                synchronized(pressed) {
+                    for (b in pressed) if (b in 0..15) mask = mask or (1 shl b)
+                }
+                return mask.toShort()
+            }
             return if (pressed.contains(id)) 1 else 0
         }
 
@@ -1359,7 +1452,13 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         else -> null
     }
 
-    /** Standard gamepad key -> RetroPad button, no rotation. */
+    /** Standard gamepad key -> RetroPad button, no rotation.
+     * The pad's guide/power button (BUTTON_MODE) is deliberately
+     * absent: it is no system's game button on any system this
+     * player runs, and on Justin's TV it acts as the system Home
+     * key besides, so nothing here could keep it anyway. Select
+     * is always Select — these systems' games use it themselves,
+     * so it is never borrowed for an app function. */
     private fun mapGamepadKey(code: Int): Int? = when (code) {
         KeyEvent.KEYCODE_BUTTON_A -> JoypadButton.A
         KeyEvent.KEYCODE_BUTTON_B -> JoypadButton.B
@@ -1371,6 +1470,10 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         KeyEvent.KEYCODE_BUTTON_R1 -> JoypadButton.R
         KeyEvent.KEYCODE_BUTTON_L2 -> JoypadButton.L2
         KeyEvent.KEYCODE_BUTTON_R2 -> JoypadButton.R2
+        // v2.1.25: the stick clicks (PlayStation L3/R3) were
+        // unmapped — the last dead buttons on the pad.
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> RP_L3
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> RP_R3
         KeyEvent.KEYCODE_DPAD_UP -> JoypadButton.UP
         KeyEvent.KEYCODE_DPAD_DOWN -> JoypadButton.DOWN
         KeyEvent.KEYCODE_DPAD_LEFT -> JoypadButton.LEFT
@@ -1381,6 +1484,25 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         if (code == KeyEvent.KEYCODE_BACK) {
+            if (isGamepad(event)) {
+                // v2.1.25: a gamepad's Back is its Select button
+                // on pads that send it this way (the rest send
+                // BUTTON_SELECT, mapped in mapGamepadKey). Every
+                // system this player runs has games that use
+                // Select themselves, so the press belongs to the
+                // game as Select — never to the remote's Back
+                // machinery below (tap = Triangle, hold = exit),
+                // which is for the TV remote's own Back key and
+                // is unchanged for it.
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    downMap[code] = JoypadButton.SELECT
+                    holdButton(JoypadButton.SELECT)
+                } else if (event.action == KeyEvent.ACTION_UP) {
+                    val held = downMap.remove(code)
+                    if (held != null) releaseButton(held)
+                }
+                return true
+            }
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 backHeld = true
                 backChordUsed = false
@@ -1392,8 +1514,8 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
                 backHeld = false
                 if (!backChordUsed && heldMs < BACK_HOLD_EXIT_MS) {
                     // Tap Back = Triangle: hold it for one or two frames.
-                    pressed.add(JoypadButton.X)
-                    mainHandler.postDelayed({ pressed.remove(JoypadButton.X) }, TRIANGLE_TAP_MS)
+                    holdButton(JoypadButton.X)
+                    mainHandler.postDelayed({ releaseButton(JoypadButton.X) }, TRIANGLE_TAP_MS)
                 }
                 backChordUsed = false
             }
@@ -1404,14 +1526,97 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 if (backHeld) backChordUsed = true
                 downMap[code] = button
-                pressed.add(button)
+                holdButton(button)
             } else if (event.action == KeyEvent.ACTION_UP) {
                 val held = downMap.remove(code)
-                if (held != null) pressed.remove(held)
+                if (held != null) releaseButton(held)
             }
             return true
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // ---------- Gamepad motion: hat, sticks, trigger axes ----------
+
+    /** Brings one motion source's held set to `want`, holding and
+     * releasing through the shared counts, so the source only
+     * ever releases its own presses. */
+    private fun applyAxisSet(held: MutableSet<Int>, want: Set<Int>) {
+        for (id in want) if (held.add(id)) holdButton(id)
+        val it = held.iterator()
+        while (it.hasNext()) {
+            val id = it.next()
+            if (id !in want) {
+                it.remove()
+                releaseButton(id)
+            }
+        }
+    }
+
+    /** One stick axis as a libretro analog value: dead inside
+     * 0.15 so a resting stick reads exactly 0, scaled to
+     * -32767..32767 outside it. */
+    private fun analogValue(v: Float): Int {
+        val mag = if (v < 0f) -v else v
+        if (mag < 0.15f) return 0
+        return (v * 32767f).toInt().coerceIn(-32767, 32767)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        val src = event.source
+        if ((src and InputDevice.SOURCE_GAMEPAD) != InputDevice.SOURCE_GAMEPAD &&
+            (src and InputDevice.SOURCE_JOYSTICK) != InputDevice.SOURCE_JOYSTICK) {
+            return super.onGenericMotionEvent(event)
+        }
+        // v2.1.25: until now the pad's motion half never reached
+        // the game at all — this player had no motion handler, so
+        // the hat, both sticks and the analog trigger axes were
+        // dead (the same gap the N64 player closed in v2.1.23).
+        // The key guard service plays no part here either way:
+        // it filters key events only, and motion events go
+        // straight to the activity.
+        val hatWant = mutableSetOf<Int>()
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        if (hatX < -0.5f) hatWant.add(JoypadButton.LEFT)
+        if (hatX > 0.5f) hatWant.add(JoypadButton.RIGHT)
+        if (hatY < -0.5f) hatWant.add(JoypadButton.UP)
+        if (hatY > 0.5f) hatWant.add(JoypadButton.DOWN)
+        applyAxisSet(hatHeld, hatWant)
+
+        val lx = event.getAxisValue(MotionEvent.AXIS_X)
+        val ly = event.getAxisValue(MotionEvent.AXIS_Y)
+        analogLX = analogValue(lx)
+        analogLY = analogValue(ly)
+        analogRX = analogValue(event.getAxisValue(MotionEvent.AXIS_Z))
+        analogRY = analogValue(event.getAxisValue(MotionEvent.AXIS_RZ))
+        if (gameSystem != "psx") {
+            // The 2D systems have no analog stick: the left
+            // stick doubles as the D-pad, the way frontends
+            // offer it. PlayStation is left out on purpose —
+            // with a DualShock in port 1 the stick is a real
+            // stick there, and doubling it onto the D-pad would
+            // fight games that read both.
+            val stickWant = mutableSetOf<Int>()
+            if (lx < -0.5f) stickWant.add(JoypadButton.LEFT)
+            if (lx > 0.5f) stickWant.add(JoypadButton.RIGHT)
+            if (ly < -0.5f) stickWant.add(JoypadButton.UP)
+            if (ly > 0.5f) stickWant.add(JoypadButton.DOWN)
+            applyAxisSet(stickHeld, stickWant)
+        }
+
+        // The triggers: some pads send them only as axes, never
+        // as L2/R2 key events, so the axis half is mapped too
+        // (both axis names Android uses for the same triggers).
+        val lt = maxOf(event.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_BRAKE))
+        val rt = maxOf(event.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+            event.getAxisValue(MotionEvent.AXIS_GAS))
+        val trigWant = mutableSetOf<Int>()
+        if (lt > 0.5f) trigWant.add(JoypadButton.L2)
+        if (rt > 0.5f) trigWant.add(JoypadButton.R2)
+        applyAxisSet(trigHeld, trigWant)
+        return true
     }
 
     // ---------- On-screen touch controls (tablet) ----------
@@ -1573,7 +1778,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         place: RelativeLayout.LayoutParams.() -> Unit
     ) {
         val b = touchButton(text, description, 20f, labelColor, oval, cornerRadiusDp) { down ->
-            if (down) pressed.add(button) else pressed.remove(button)
+            if (down) holdButton(button) else releaseButton(button)
         }
         b.layoutParams = RelativeLayout.LayoutParams(dp(sizeDp), dp(sizeDp)).apply(place)
         parent.addView(b)
@@ -1720,7 +1925,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         buttons.forEachIndexed { i, t ->
             val b = touchButton(t.text, t.description, 20f, t.color, true) { down ->
-                if (down) pressed.add(t.button) else pressed.remove(t.button)
+                if (down) holdButton(t.button) else releaseButton(t.button)
             }
             b.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52)).apply {
                 if (i > 0) leftMargin = dp(8)
@@ -1735,7 +1940,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
      * RetroPad B — the same id the remote's B sends. */
     private fun addFireButton(root: FrameLayout) {
         val b = touchButton("Fire", "Fire button", 20f, PAD_RED, true) { down ->
-            if (down) pressed.add(JoypadButton.B) else pressed.remove(JoypadButton.B)
+            if (down) holdButton(JoypadButton.B) else releaseButton(JoypadButton.B)
         }
         b.layoutParams = FrameLayout.LayoutParams(dp(52), dp(52),
             Gravity.BOTTOM or Gravity.END).apply {
@@ -1786,7 +1991,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         }
         buttons.forEachIndexed { i, t ->
             val b = touchButton(t.first, t.second, textSp, PAD_GOLD, false, 16) { down ->
-                if (down) pressed.add(t.third) else pressed.remove(t.third)
+                if (down) holdButton(t.third) else releaseButton(t.third)
             }
             b.layoutParams = LinearLayout.LayoutParams(dp(widthDp), dp(32)).apply {
                 if (i > 0) leftMargin = dp(12)
@@ -1824,7 +2029,7 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         topMarginDp: Int
     ) {
         val b = touchButton(text, description, 16f, PAD_GOLD, false, 19) { down ->
-            if (down) pressed.add(button) else pressed.remove(button)
+            if (down) holdButton(button) else releaseButton(button)
         }
         b.layoutParams = FrameLayout.LayoutParams(dp(96), dp(38),
             Gravity.TOP or side).apply {
