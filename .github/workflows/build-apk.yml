@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.22'
+        default: '2.1.23'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '84'
+        default: '85'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Nintendo 64 fills the whole TV screen.'
+        default: 'Nintendo 64 takes the game controller now, with an in-game menu to save, load, restart and exit.'
 
 jobs:
   build:
@@ -713,6 +713,23 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* In-game menu outcomes (v2.1.23): the N64
+                 player's menu persists one line per action —
+                 saved, loaded, no saved game yet, restarted —
+                 so the library screen can show it afterwards,
+                 like the screen report above. Static on
+                 MainActivity so the Kotlin player can call it
+                 as MainActivity.reportN64MenuOutcome. */
+              private static final String N64_MENU_OUTCOME_KEY = "lastN64MenuOutcome";
+              public static void reportN64MenuOutcome(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(N64_MENU_OUTCOME_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Audio diagnostics (v1.4.12): the PS1 player reports
                  once a second — actual frame rate, underrun count,
                  average batch size, sample rate. Static here on
@@ -992,6 +1009,26 @@ jobs:
                       try {
                           MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
                               .remove(N64_SCREEN_REPORT_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* In-game menu outcomes (v2.1.23): the latest
+                     N64 menu action's result line, persisted by
+                     MainActivity.reportN64MenuOutcome; the page
+                     reads it here and Dismiss clears it. Same
+                     pattern as the screen report above. */
+                  @JavascriptInterface
+                  public String getLastN64MenuOutcome() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(N64_MENU_OUTCOME_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastN64MenuOutcome() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(N64_MENU_OUTCOME_KEY).apply();
                       } catch (Exception ignored) {}
                   }
 
@@ -4443,6 +4480,34 @@ jobs:
                           || code == KeyEvent.KEYCODE_ENTER
                           || code == KeyEvent.KEYCODE_BACK
                           || code == KeyEvent.KEYCODE_CHANNEL_UP) {
+                      return false;
+                  }
+                  /* Gamepad buttons (v2.1.23): a paired Bluetooth
+                     controller's buttons are not on the list
+                     above, so until now every one of them was
+                     swallowed here, before the player activity
+                     could map it — in the N64 player only the
+                     Start press survived, because it reaches the
+                     player as a pass-through code (Enter /
+                     D-pad centre). The TV remote never sends
+                     these codes, so passing them changes no
+                     remote behaviour; it only lets the gamepad
+                     through to the activity's own gamepad map. */
+                  if (code == KeyEvent.KEYCODE_BUTTON_A
+                          || code == KeyEvent.KEYCODE_BUTTON_B
+                          || code == KeyEvent.KEYCODE_BUTTON_C
+                          || code == KeyEvent.KEYCODE_BUTTON_X
+                          || code == KeyEvent.KEYCODE_BUTTON_Y
+                          || code == KeyEvent.KEYCODE_BUTTON_Z
+                          || code == KeyEvent.KEYCODE_BUTTON_L1
+                          || code == KeyEvent.KEYCODE_BUTTON_R1
+                          || code == KeyEvent.KEYCODE_BUTTON_L2
+                          || code == KeyEvent.KEYCODE_BUTTON_R2
+                          || code == KeyEvent.KEYCODE_BUTTON_THUMBL
+                          || code == KeyEvent.KEYCODE_BUTTON_THUMBR
+                          || code == KeyEvent.KEYCODE_BUTTON_START
+                          || code == KeyEvent.KEYCODE_BUTTON_SELECT
+                          || code == KeyEvent.KEYCODE_BUTTON_MODE) {
                       return false;
                   }
                   /* Everything else gets reported once per press:
