@@ -81,7 +81,7 @@
   /* TV (big-screen) layout: applied when the app adds class "tv" to body. */
   body.tv #lynxos-retro-app { max-width: none; padding: 28px 56px; }
   body.tv { font-size: 24px; }
-  body.tv h1 { font-size: 58px; }
+  body.tv h1 { font-size: 58px; margin: 0; padding-bottom: 4px; }
   body.tv h2 { font-size: 38px; }
   body.tv button { font-size: 28px; min-height: 76px; padding: 16px 28px; }
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
@@ -99,9 +99,9 @@
      remember each card's true height after its first render
      (two-line titles, note lines), so the placeholder only
      ever sizes a card nobody has scrolled to yet. */
-  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 120ms ease; content-visibility: auto; contain-intrinsic-size: auto 342px; }
+  body.tv .game-card { min-height: 0; padding: 14px; background: #26262B; transition: transform 160ms ease; content-visibility: auto; contain-intrinsic-size: auto 342px; scroll-margin: 16px; }
   body.tv .game-options { min-height: 56px; font-size: 21px; }
-  body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
+  body.tv .game-card:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.15); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
   body.tv .game-title { font-size: 24px; }
   body.tv .game-meta { font-size: 19px; }
   body.tv .game-tag { font-size: 17px; }
@@ -113,7 +113,22 @@
      under its header). The total-count line is retired on TV:
      every tile and header carries its own count. The rows'
      padding leaves room for the focused tile's scale-up and
-     glow so they are not clipped. */
+     glow so they are not clipped.
+     v2.1.33: the home is tightened to fit the TV's ~540 CSS
+     px-tall viewport in one screenful — shorter tiles (104px)
+     and glyphs (80x56), slimmer heading/label spacing, and a
+     trimmed h1. Stack: 28 container pad + 76 h1 + 42 heading
+     + 180 Systems row + 42 heading + 158 Settings row = 526px,
+     14px of headroom, so every tile AND its name/count words
+     are on screen at once, no scrolling down to read them.
+     The focused tile now grows to 1.15 (Lemuroid-style): the
+     growth is 7.8px a side, and with the 5px outline at 3px
+     offset the hard edge reaches 15.8px — inside the rows'
+     16px top padding, so the outline is never clipped; only
+     the gold glow's faintest outer rim can be trimmed by the
+     row box, exactly as in v2.1.32. The tiles' scroll-margin
+     (68px bottom) makes any scroll land the label text fully
+     in view too, not just the tile box. */
   body.tv #tvHome { display: block; }
   body.tv #tvGamesHead { display: block; font-size: 38px; margin: 10px 0 16px 0; }
   body.tv #libraryScreen.tv-view-home #gameList,
@@ -121,8 +136,8 @@
   body.tv #libraryScreen.tv-view-home #emptyState { display: none; }
   body.tv #libraryScreen.tv-view-games #tvHome { display: none; }
   body.tv #gameCount { display: none; }
-  body.tv .tv-home-heading { font-size: 30px; margin: 24px 0 4px 0; }
-  body.tv #tvSystemRow, body.tv #tvSettingsRow { list-style: none; margin: 0; padding: 16px 8px; display: flex; flex-direction: row; gap: 18px; overflow-x: auto; }
+  body.tv .tv-home-heading { font-size: 30px; margin: 4px 0 2px 0; }
+  body.tv #tvSystemRow, body.tv #tvSettingsRow { list-style: none; margin: 0; padding: 16px 8px 6px 8px; display: flex; flex-direction: row; gap: 18px; overflow-x: auto; }
   /* v2.1.20 fit: a cell is one sixth of the row's visible
      width (minus the five gaps), capped for very wide
      viewports. The TV WebView lays out at the display's CSS
@@ -133,11 +148,11 @@
      and sideways scrolling remains only as the fallback for
      a seventh console. */
   body.tv .tv-tile-cell { flex: 0 0 auto; width: calc((100% - 90px) / 6); max-width: 232px; min-width: 112px; }
-  body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 128px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 120ms ease; }
-  body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.08); box-shadow: 0 0 16px rgba(245, 197, 24, 0.45), 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
-  body.tv .tv-tile-glyph svg { display: block; width: 104px; height: 73px; }
-  body.tv .tv-tile-name { font-size: 22px; font-weight: bold; color: #F2F2F2; margin: 10px 0 2px 0; }
-  body.tv .tv-tile-count { font-size: 18px; color: #B8B8BE; margin: 0; }
+  body.tv .tv-sys-tile, body.tv .tv-set-tile { display: flex; align-items: center; justify-content: center; width: 100%; height: 104px; margin: 0; padding: 12px; border-radius: 16px; transition: transform 160ms ease; scroll-margin: 16px 12px 68px 12px; }
+  body.tv .tv-sys-tile:focus, body.tv .tv-set-tile:focus { background: #33333A; outline: 5px solid #F5C518; outline-offset: 3px; transform: scale(1.15); box-shadow: 0 0 16px rgba(245, 197, 24, 0.45), 0 6px 18px rgba(0, 0, 0, 0.5); position: relative; z-index: 2; }
+  body.tv .tv-tile-glyph svg { display: block; width: 80px; height: 56px; }
+  body.tv .tv-tile-name { font-size: 22px; font-weight: bold; color: #F2F2F2; margin: 4px 0 2px 0; line-height: 1.2; }
+  body.tv .tv-tile-count { font-size: 18px; color: #B8B8BE; margin: 0; line-height: 1.2; }
   /* The remote button-code test line never shows on TV. */
   body.tv #keyTest { display: none; }
   body.tv #tvReportsScreen { max-width: 1200px; }
@@ -1489,13 +1504,33 @@
   // v2.1.17 (TV only): keep the focused card or tile on
   // screen — a sideways-scrolling row scrolls to it and the
   // page scrolls it into view.
+  // v2.1.33 (TV only): one move, one glide. A single focus
+  // move can call scrollCardIntoView twice for the same
+  // element (the element's own focus listener, then the
+  // navigation code that focused it), and every 'smooth'
+  // call restarts the glide from wherever the scroll has
+  // got to — the stop-start Justin felt. The TV path now
+  // remembers the last element it scrolled to and when, and
+  // skips a repeat request for the same element inside
+  // 250ms. This cannot strand a needed scroll: a re-render
+  // builds brand-new element objects (a different identity
+  // is never skipped), a genuinely new target is a different
+  // element too, and after 250ms any repeat goes through.
+  var lastGlideEl = null;
+  var lastGlideAt = 0;
   function scrollCardIntoView(el) {
     // v2.1.32: on TV the scroll glides (behavior 'smooth') so
     // focus moves read as motion instead of jump cuts; on
     // handheld the options are exactly what they have always
     // been (instant scroll).
     try {
-      if (IS_TV) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      if (IS_TV) {
+        var now = Date.now();
+        if (el === lastGlideEl && now - lastGlideAt < 250) return;
+        lastGlideEl = el;
+        lastGlideAt = now;
+        el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      }
       else el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
     catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
