@@ -293,8 +293,10 @@
        and the scan-notes line live here instead of above the
        games; at init the page moves those blocks into
        #tvReportsHome (same element IDs, so the fill and
-       dismiss code is unchanged). Handheld never shows this
-       screen and keeps the blocks inline in the library. -->
+       dismiss code is unchanged). v2.1.35: the ROMs folder
+       note and the PlayStation BIOS status line move here
+       too, to the top of #tvReportsHome. Handheld never shows
+       this screen and keeps the blocks inline in the library. -->
   <section id="tvReportsScreen" hidden aria-label="Reports">
     <h2>Reports</h2>
     <div id="tvReportsHome"></div>
@@ -1333,12 +1335,18 @@
   // home's Reports settings tile. The blocks keep their element IDs,
   // so the refresh and clear functions that fill and dismiss
   // them work exactly as before; only their home in the
-  // document changes, and only on TV.
+  // document changes, and only on TV. v2.1.35: the ROMs folder
+  // note and the PlayStation BIOS status line move too — they
+  // sat at the bottom of every library screen; on TV they now
+  // live at the top of Reports. Both are filled by ID
+  // (updateRomsFolderNote, updateBiosStatus), so the move
+  // changes nothing about how they update, and neither is
+  // focusable, so no focus path runs through them.
   function moveTvReportsBlocks() {
     if (!IS_TV) return;
     var home = $('tvReportsHome');
     if (!home) return;
-    ['scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap', 'exitTraceWrap'].forEach(function (id) {
+    ['romsFolderNote', 'psBiosStatus', 'scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap', 'exitTraceWrap'].forEach(function (id) {
       var el = $(id);
       if (el) home.appendChild(el);
     });
