@@ -93,15 +93,36 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
         // re-copy the pinned cores on first launch after update;
         // the per-core "<name>.version" files plus the asset-size
         // check in ensureCoreFile do the rest.
-        private const val CORE_VERSION = "4"
-        private fun coreForSystem(system: String): Pair<String, String>? = when (system) {
-            "nes" -> "native/fceumm_libretro_android.so" to "fceumm_libretro_android.so"
-            "snes" -> "native/snes9x_libretro_android.so" to "snes9x_libretro_android.so"
-            "gb", "gbc" -> "native/gambatte_libretro_android.so" to "gambatte_libretro_android.so"
-            "gba" -> "native/mgba_libretro_android.so" to "mgba_libretro_android.so"
-            "segaMD", "segaMS", "segaGG" -> "native/genesis_plus_gx_libretro_android.so" to "genesis_plus_gx_libretro_android.so"
-            "atari2600" -> "native/stella2014_libretro_android.so" to "stella2014_libretro_android.so"
-            "psx" -> "native/pcsx_rearmed_libretro_android.so" to "pcsx_rearmed_libretro_android.so"
+        // v2.1.18: every core now exists per process kind — the
+        // arm64 builds stay in assets/native (phone/tablet), and
+        // 32-bit ARM builds live in assets/native-v7a for the TV,
+        // whose Android runs 32-bit processes only and cannot load
+        // a 64-bit core at all (no game ever started there). Bumped
+        // 4 -> 5; the extraction folder is per-ABI too (see
+        // ensureCoreFile), so the two kinds can never serve each
+        // other's copies.
+        private const val CORE_VERSION = "5"
+        /** v2.1.18: "v7a" in a 32-bit ARM process, "arm64" in a
+         * 64-bit one. os.arch is the RUNNING PROCESS's architecture
+         * ("aarch64" in a 64-bit process, "armv7l" in a 32-bit
+         * one); Build.SUPPORTED_ABIS describes the DEVICE and
+         * names arm64 first even for a 32-bit process on 64-bit
+         * hardware, so it cannot make this choice. */
+        private fun coreAbiSuffix(): String {
+            val arch = System.getProperty("os.arch") ?: ""
+            return if (arch.startsWith("arm") && !arch.contains("aarch64")) "v7a" else "arm64"
+        }
+        /** v2.1.18: the asset folder holding this process's cores. */
+        private fun coreAssetFolder(): String =
+            if (coreAbiSuffix() == "v7a") "native-v7a" else "native"
+        private fun coreForSystem(system: String): String? = when (system) {
+            "nes" -> "fceumm_libretro_android.so"
+            "snes" -> "snes9x_libretro_android.so"
+            "gb", "gbc" -> "gambatte_libretro_android.so"
+            "gba" -> "mgba_libretro_android.so"
+            "segaMD", "segaMS", "segaGG" -> "genesis_plus_gx_libretro_android.so"
+            "atari2600" -> "stella2014_libretro_android.so"
+            "psx" -> "pcsx_rearmed_libretro_android.so"
             else -> null
         }
         private const val BACK_HOLD_EXIT_MS = 500L
@@ -876,9 +897,9 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
             try {
                 setLoadStage("starting the player")
                 setLoadStage("copying the game core")
-                val (coreAsset, coreName) = coreForSystem(gameSystem)
+                val coreName = coreForSystem(gameSystem)
                     ?: throw IllegalStateException("No native core for $gameSystem.")
-                val coreFile = ensureCoreFile(coreAsset, coreName)
+                val coreFile = ensureCoreFile(coreName)
                 val c = LibretroCore(coreFile.absolutePath, frontend)
                 // v1.6.1: the player may already have finished
                 // (watchdog kill, or Back held during a slow load)
@@ -963,9 +984,17 @@ class NativePlayerActivity : Activity(), SurfaceHolder.Callback {
     /** Copies the bundled core .so from assets to internal storage (dlopen needs a real file).
      * v1.6.0: one version file per core ("<name>.version") — the old
      * shared version.txt was written by both native players with
-     * different versions, so each switch re-copied the core. */
-    private fun ensureCoreFile(coreAsset: String, coreName: String): File {
-        val dir = File(filesDir, "native-cores")
+     * different versions, so each switch re-copied the core.
+     * v2.1.18: the asset is read from the folder matching the
+     * running process (coreAssetFolder) and the copy lands in a
+     * per-ABI folder ("native-cores-arm64" / "native-cores-v7a"),
+     * so a stale copy from the other ABI can never be served; the
+     * size check below compares against the SELECTED asset, which
+     * double-guards the choice (the two ABIs' cores all differ in
+     * size). */
+    private fun ensureCoreFile(coreName: String): File {
+        val coreAsset = coreAssetFolder() + "/" + coreName
+        val dir = File(filesDir, "native-cores-" + coreAbiSuffix())
         dir.mkdirs()
         val out = File(dir, coreName)
         val ver = File(dir, "$coreName.version")

@@ -7,7 +7,6 @@ import android.graphics.drawable.GradientDrawable
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -69,15 +68,34 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         const val EXTRA_GAME_TITLE = "gameTitle"
         const val EXTRA_CORE = "core" // v2.1.11: Parallel is the only N64 core; MainActivity still sends "parallel", and the player ignores the value
         private const val TAG = "LynxosN64"
-        private const val CORE_PARALLEL_ASSET = "native/parallel_n64_libretro_android.so"
         private const val CORE_PARALLEL_NAME = "parallel_n64_libretro_android.so"
+        /** v2.1.18: "v7a" in a 32-bit ARM process, "arm64" in a
+         * 64-bit one. os.arch is the RUNNING PROCESS's architecture
+         * ("aarch64" in a 64-bit process, "armv7l" in a 32-bit
+         * one); Build.SUPPORTED_ABIS describes the DEVICE and
+         * names arm64 first even for a 32-bit process on 64-bit
+         * hardware, so it cannot make this choice. */
+        private fun coreAbiSuffix(): String {
+            val arch = System.getProperty("os.arch") ?: ""
+            return if (arch.startsWith("arm") && !arch.contains("aarch64")) "v7a" else "arm64"
+        }
+        /** v2.1.18: the Parallel asset matching this process:
+         * "native" holds the arm64 build (phone/tablet),
+         * "native-v7a" the 32-bit ARM build (the TV, whose Android
+         * runs 32-bit processes only and cannot load the 64-bit
+         * core at all). */
+        private fun coreParallelAsset(): String =
+            (if (coreAbiSuffix() == "v7a") "native-v7a" else "native") + "/" + CORE_PARALLEL_NAME
         // v1.5.0: bumped so a stale v1.4.12-era core file already in
         // native-cores is re-copied from assets on the next launch
         // of that core.
         // v2.1.12: bumped again so the restored November Parallel
         // core (pinned in the repo, see the workflow) replaces any
         // December nightly core a device copied under "2".
-        private const val CORE_VERSION = "3"
+        // v2.1.18: bumped again — the extraction folder is per-ABI
+        // now (see ensureCoreFile) and the TV's v7a Parallel core
+        // is new, so every device re-copies on first launch.
+        private const val CORE_VERSION = "4"
         private const val BACK_HOLD_EXIT_MS = 500L
         private const val START_WATCHDOG_MS = 30_000L
         private const val VIDEO_CHECK_MS = 5_000L
@@ -518,7 +536,14 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
             finish()
             return
         }
-        if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) {
+        // v2.1.18: a 32-bit ARM process is welcome now — it gets
+        // the v7a Parallel core (see coreParallelAsset), which is
+        // what lets the TV play Nintendo 64 at all. What is still
+        // refused is a process with no bundled core (non-ARM),
+        // which os.arch names directly; the old gate refused every
+        // non-64-bit device outright.
+        val processArch = System.getProperty("os.arch") ?: ""
+        if (!processArch.startsWith("arm") && !processArch.contains("aarch64")) {
             Toast.makeText(this, "This device can't run Nintendo 64 games.", Toast.LENGTH_LONG).show()
             speak("This device can't run Nintendo 64 games.")
             finish()
@@ -800,15 +825,19 @@ class NativeN64PlayerActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** Copies the bundled Parallel core .so from assets to internal storage (dlopen needs a real file). */
+    /** Copies the bundled Parallel core .so from assets to internal storage (dlopen needs a real file).
+     * v2.1.18: the asset is the one matching the running process
+     * (coreParallelAsset) and the copy lands in a per-ABI folder
+     * ("native-cores-arm64" / "native-cores-v7a"), so a stale copy
+     * from the other ABI can never be served. */
     private fun ensureCoreFile(): File {
-        val dir = File(filesDir, "native-cores")
+        val dir = File(filesDir, "native-cores-" + coreAbiSuffix())
         dir.mkdirs()
         val out = File(dir, CORE_PARALLEL_NAME)
         val ver = File(dir, "version.txt")
         val current = try { ver.readText() } catch (e: Exception) { "" }
         if (!out.exists() || current != CORE_VERSION) {
-            assets.open(CORE_PARALLEL_ASSET).use { input ->
+            assets.open(coreParallelAsset()).use { input ->
                 FileOutputStream(out).use { output -> input.copyTo(output) }
             }
             ver.writeText(CORE_VERSION)
