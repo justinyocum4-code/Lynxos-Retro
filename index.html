@@ -2386,6 +2386,13 @@
   // speaks first for the .bins it can tell apart: one whose
   // size marks it as a CD disc image arrives with its system
   // already named, and __romsScanResult prefers that.
+  // The same arrangement covers .cue since v2.1.37: the table
+  // below still reads cue as PlayStation, but the native scan
+  // reads the sheet itself and names Dreamcast on the record
+  // when the layout is a GD-ROM's, and that word wins here.
+  // This table only ever decides for a record the scan left
+  // unnamed — it cannot read a sheet's contents, so the scan
+  // is authoritative for folder games.
   // Firmware is never a game (v2.1.28): a file whose name
   // marks it as a BIOS — "bios" anywhere in the name, or the
   // SCPH#### PlayStation BIOS naming (scph followed by
@@ -3844,6 +3851,38 @@
             main: gdiName,
             mainBytes: latin1ToBytes(rewriteGdiToBasenames(gdiText, gRefToEntry)),
             support: gSupport
+          };
+        }
+      }
+      // v2.1.37: a .cue set under Dreamcast — the same sheet
+      // handling as the PlayStation branch below. Dreamcast
+      // games ripped with a cue sheet exist (the folder scan
+      // files them as Dreamcast from the sheet's track layout
+      // since v2.1.37), and Flycast loads a .cue directly, so
+      // a set added by hand under Dreamcast picks its main
+      // file here instead of finding nothing.
+      var dcCues = filesWithExt(catalog, ['cue']);
+      for (var di = 0; di < dcCues.length; di++) {
+        var dcCueName = dcCues[di];
+        if (!catalog[dcCueName].bytes) continue;
+        var dcCueText = bytesToLatin1(catalog[dcCueName].bytes);
+        var dcRefs = cueReferencedFiles(dcCueText);
+        var dcSupport = [];
+        var dcRefToEntry = {};
+        dcRefs.forEach(function (ref) {
+          var want = baseNameOf(ref).toLowerCase();
+          Object.keys(catalog).forEach(function (name) {
+            if (baseNameOf(name).toLowerCase() === want && dcSupport.indexOf(name) < 0) {
+              dcSupport.push(name);
+              if (!dcRefToEntry[want]) dcRefToEntry[want] = baseNameOf(name);
+            }
+          });
+        });
+        if (dcSupport.length > 0) {
+          return {
+            main: dcCueName,
+            mainBytes: latin1ToBytes(rewriteCueToBasenames(dcCueText, dcRefToEntry)),
+            support: dcSupport
           };
         }
       }
