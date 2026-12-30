@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.35'
+        default: '2.1.36'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '97'
+        default: '98'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'TV cleanup: the ROMs folder and PlayStation BIOS notes now live in Reports instead of at the bottom of every screen.'
+        default: 'Dreamcast joins the library: the Flycast core on phone, tablet and TV, with its own player, touch pad and gamepad mapping, the Start+Select menu with save states, and a Dreamcast BIOS setting beside the PlayStation one.'
 
 jobs:
   build:
@@ -83,6 +83,21 @@ jobs:
           mkdir -p app/src/main/assets/native
           cp cores/parallel_n64_libretro_android.so app/src/main/assets/native/parallel_n64_libretro_android.so
           echo "b9cbebbd05efc82a6bdfeb6612765e73daffe27b77ef6915ecc668825406e55d  app/src/main/assets/native/parallel_n64_libretro_android.so" | sha256sum -c -
+          ls -la app/src/main/assets/native
+
+      - name: Bundle pinned Dreamcast core (Flycast)
+        # v2.1.36: the Flycast core, checked into this repo at
+        # cores/flycast_libretro_android.so like every other core
+        # (buildbot nightly android/latest/arm64-v8a, retrieved
+        # Dec 30, 2026, verified ELF 64-bit aarch64 with the full
+        # libretro API before check-in). No floating download:
+        # the build FAILS if the bundled file's hash is not the
+        # pinned one, and the file itself is checked in, so the
+        # hash can never drift.
+        run: |
+          mkdir -p app/src/main/assets/native
+          cp cores/flycast_libretro_android.so app/src/main/assets/native/flycast_libretro_android.so
+          echo "863d00229a521f9f78ea29791845c36ba1c47cbecebbcc6c149904fa81a2e0e8  app/src/main/assets/native/flycast_libretro_android.so" | sha256sum -c -
           ls -la app/src/main/assets/native
 
       - name: Bundle pinned 2D cores (November builds)
@@ -159,6 +174,8 @@ jobs:
           echo "5cc0b3e63bb66df9d25874b566ec1736a3ba87e4a2a6bdef8bd366a3e6119312  app/src/main/assets/native-v7a/pcsx_rearmed_libretro_android.so" | sha256sum -c -
           cp cores/parallel_n64_libretro_android_v7a.so app/src/main/assets/native-v7a/parallel_n64_libretro_android.so
           echo "4de16b45f8418627dce7835cd72c2698fac15bf1abb777d25f89a8b4bbaa7165  app/src/main/assets/native-v7a/parallel_n64_libretro_android.so" | sha256sum -c -
+          cp cores/flycast_libretro_android_v7a.so app/src/main/assets/native-v7a/flycast_libretro_android.so
+          echo "c483e073af236062eb2f8678e19b5fc9bb86e5754999304cad2ed0910e9805d4  app/src/main/assets/native-v7a/flycast_libretro_android.so" | sha256sum -c -
           ls -la app/src/main/assets/native-v7a
 
       - name: Scaffold Android project
@@ -200,12 +217,22 @@ jobs:
             exit 1
           fi
           cp NativeN64PlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativeN64PlayerActivity.kt
+          if [ ! -f "NativeDcPlayerActivity.kt" ]; then
+            echo "ERROR: NativeDcPlayerActivity.kt is missing (native Dreamcast player source)."
+            exit 1
+          fi
+          cp NativeDcPlayerActivity.kt app/src/main/java/com/lynxosretro/app/NativeDcPlayerActivity.kt
           if [ ! -f "lynxos_n64_jni.c" ]; then
             echo "ERROR: lynxos_n64_jni.c is missing (native N64 bridge source)."
             exit 1
           fi
           mkdir -p app/src/main/cpp
           cp lynxos_n64_jni.c app/src/main/cpp/lynxos_n64_jni.c
+          if [ ! -f "lynxos_dc_jni.c" ]; then
+            echo "ERROR: lynxos_dc_jni.c is missing (native Dreamcast bridge source)."
+            exit 1
+          fi
+          cp lynxos_dc_jni.c app/src/main/cpp/lynxos_dc_jni.c
           if [ ! -f "CMakeLists.txt" ]; then
             echo "ERROR: CMakeLists.txt is missing (native N64 build)."
             exit 1
@@ -304,6 +331,7 @@ jobs:
               packagingOptions {
                   jniLibs {
                       doNotStrip += "*/arm64-v8a/liblynxos_n64_jni.so"
+                      doNotStrip += "*/arm64-v8a/liblynxos_dc_jni.so"
                   }
               }
           }
@@ -356,6 +384,13 @@ jobs:
                        N64 games only. -->
                   <activity
                       android:name="com.lynxosretro.app.NativeN64PlayerActivity"
+                      android:exported="false"
+                      android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
+                  <!-- Native Dreamcast player: real ARM code with a
+                       custom EGL bridge (Flycast), launched from the
+                       library for Dreamcast games only. -->
+                  <activity
+                      android:name="com.lynxosretro.app.NativeDcPlayerActivity"
                       android:exported="false"
                       android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout" />
                   <!-- Remote key service: sees the remote's app
@@ -471,6 +506,11 @@ jobs:
                  SAF pick whose file is copied into the player's
                  system directory; see handleBiosPick. */
               private static final int BIOS_FILE_REQUEST = 1003;
+              /* Dreamcast BIOS picker (v2.1.36): a single-file SAF
+                 pick, one file per tap (dc_boot.bin, then
+                 dc_flash.bin), copied into the system directory's
+                 dc subfolder; see handleDcBiosPick. */
+              private static final int DC_BIOS_FILE_REQUEST = 1004;
               /* Play-in-place, fd route (v2.0.1): when a folder
                  game's document has no resolvable filesystem
                  path, the player opens it through this descriptor
@@ -792,6 +832,52 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              /* Dreamcast player reports (v2.1.36): the same four
+                 one-line records the N64 player keeps — audio
+                 diagnostics, screen report, menu outcome, last
+                 key — for the Dreamcast player, on their own
+                 prefs keys so the two players never overwrite
+                 each other. Statics on MainActivity so the
+                 Kotlin player can call them as
+                 MainActivity.reportDcAudioDiag and friends,
+                 exactly like the N64 statics above. */
+              private static final String DC_AUDIO_DIAG_KEY = "lastDcAudioDiag";
+              public static void reportDcAudioDiag(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(DC_AUDIO_DIAG_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+              private static final String DC_SCREEN_REPORT_KEY = "lastDcScreenReport";
+              public static void reportDcScreenReport(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(DC_SCREEN_REPORT_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+              private static final String DC_MENU_OUTCOME_KEY = "lastDcMenuOutcome";
+              public static void reportDcMenuOutcome(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(DC_MENU_OUTCOME_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+              private static final String DC_LAST_KEY_KEY = "lastDcPlayerKey";
+              public static void reportDcLastKey(String text) {
+                  try {
+                      MainActivity a = instance;
+                      if (a == null || text == null) return;
+                      a.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                          .putString(DC_LAST_KEY_KEY, text).apply();
+                  } catch (Exception ignored) {}
+              }
+
               /* Exit trace (v2.1.28): a short rolling log of the
                  last steps of a game session's way out — the
                  player's finish starting (with the route that
@@ -879,6 +965,14 @@ jobs:
                  read; a fingerprint in prefs marks it seen. */
               private static final String MAIN_CRASH_FILE = "main-crash.txt";
               private static final String MAIN_CRASH_DISMISSED_KEY = "mainCrashDismissed";
+              /* Dreamcast-player crash recorder (v2.1.36): the
+                 Dreamcast bridge's own recorder writes
+                 filesDir/dc-crash.txt when the Dreamcast player
+                 dies in native code. Same dismissal rule as the
+                 other two recorders: the file is never deleted
+                 on read; a fingerprint in prefs marks it seen. */
+              private static final String DC_CRASH_FILE = "dc-crash.txt";
+              private static final String DC_CRASH_DISMISSED_KEY = "dcCrashDismissed";
               /* Frame milestones (v2.1.10): the main player
                  persists how many frames it ran (at 1 / 10 / 60 /
                  600) and whether a frame was ever presented, so
@@ -966,7 +1060,9 @@ jobs:
               /* The marker carries the short system code ('n64' /
                  'psx'); the page maps it the same way for display. */
               private static String systemDisplayName(String system) {
-                  return "n64".equals(system) ? "Nintendo 64" : "PlayStation";
+                  if ("n64".equals(system)) return "Nintendo 64";
+                  if ("dreamcast".equals(system)) return "Dreamcast";
+                  return "PlayStation";
               }
               /* F5 (v1.4.7): visible record of a silent death, shown
                  as a line on the library screen until the next game
@@ -1209,6 +1305,108 @@ jobs:
                       } catch (Exception ignored) {}
                   }
 
+                  /* Dreamcast-player crash recorder (v2.1.36):
+                     the Dreamcast bridge's recorder writes
+                     filesDir/dc-crash.txt; the record format is
+                     identical to the N64 one, so the same
+                     formatCrashSummary reads it. Same dismissal
+                     rule: the file is never deleted; dismissing
+                     records its fingerprint. */
+                  @JavascriptInterface
+                  public String getLastDcCrash() {
+                      try {
+                          File f = new File(getFilesDir(), DC_CRASH_FILE);
+                          if (!f.exists() || f.length() == 0) return "";
+                          String fp = f.length() + "|" + f.lastModified();
+                          String dismissed = MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(DC_CRASH_DISMISSED_KEY, "");
+                          if (fp.equals(dismissed)) return "";
+                          return MainActivity.this.formatCrashSummary(f);
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastDcCrash() {
+                      try {
+                          File f = new File(getFilesDir(), DC_CRASH_FILE);
+                          if (!f.exists()) return;
+                          String fp = f.length() + "|" + f.lastModified();
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit().putString(DC_CRASH_DISMISSED_KEY, fp).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Dreamcast audio diagnostics (v2.1.36): the
+                     Dreamcast player reports once a second via
+                     MainActivity.reportDcAudioDiag; the page
+                     reads it here. Same pattern as the N64 line. */
+                  @JavascriptInterface
+                  public String getLastDcAudioDiag() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(DC_AUDIO_DIAG_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastDcAudioDiag() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(DC_AUDIO_DIAG_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Dreamcast screen report (v2.1.36): persisted
+                     by MainActivity.reportDcScreenReport; the
+                     page reads it here. Same pattern as the N64
+                     screen report. */
+                  @JavascriptInterface
+                  public String getLastDcScreenReport() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(DC_SCREEN_REPORT_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastDcScreenReport() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(DC_SCREEN_REPORT_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Dreamcast menu outcomes (v2.1.36): persisted
+                     by MainActivity.reportDcMenuOutcome; the page
+                     reads it here. Same pattern as the N64 line. */
+                  @JavascriptInterface
+                  public String getLastDcMenuOutcome() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(DC_MENU_OUTCOME_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastDcMenuOutcome() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(DC_MENU_OUTCOME_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
+                  /* Dreamcast last key (v2.1.36): persisted by
+                     MainActivity.reportDcLastKey; the page reads
+                     it here. Same pattern as the N64 line. */
+                  @JavascriptInterface
+                  public String getLastDcPlayerKey() {
+                      try {
+                          return MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE)
+                              .getString(DC_LAST_KEY_KEY, "");
+                      } catch (Exception ignored) { return ""; }
+                  }
+                  @JavascriptInterface
+                  public void clearLastDcPlayerKey() {
+                      try {
+                          MainActivity.this.getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).edit()
+                              .remove(DC_LAST_KEY_KEY).apply();
+                      } catch (Exception ignored) {}
+                  }
+
                   /* Main-player crash recorder (v2.1.10): the same
                      recorder as the N64 one, armed by the main
                      player against filesDir/main-crash.txt. The
@@ -1269,6 +1467,62 @@ jobs:
                               .getString(PS_BIOS_NAME_KEY, "");
                           return n == null ? "" : n;
                       } catch (Exception ignored) { return ""; }
+                  }
+
+                  /* Dreamcast BIOS (v2.1.36): the page's
+                     Dreamcast BIOS button opens the same
+                     single-file picker as the PlayStation one;
+                     the picked file is copied into
+                     filesDir/native-system/dc/ by
+                     MainActivity.handleDcBiosPick — Flycast
+                     looks for dc_boot.bin and dc_flash.bin in
+                     the dc subfolder of its system directory —
+                     and the result goes back through
+                     window.__dcBiosPickResult. One file per
+                     pick: a file whose name says flash becomes
+                     dc_flash.bin, any other pick becomes
+                     dc_boot.bin, and the status below says
+                     plainly what is still missing, so a second
+                     tap adds the other file. */
+                  @JavascriptInterface
+                  public void pickDcBiosFile() {
+                      mainHandler.post(new Runnable() {
+                          @Override public void run() {
+                              try {
+                                  Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                  intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                  intent.setType("*/*");
+                                  intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                  startActivityForResult(intent, DC_BIOS_FILE_REQUEST);
+                              } catch (Exception e) {
+                                  evalJs("if(window.__dcBiosPickResult)window.__dcBiosPickResult(false);");
+                              }
+                          }
+                      });
+                  }
+                  /* The Dreamcast BIOS status as one plain
+                     sentence, read from the files themselves —
+                     the files are the truth, so no prefs record
+                     can disagree with what Flycast will find. */
+                  @JavascriptInterface
+                  public String dcBiosStatus() {
+                      try {
+                          File dcDir = new File(new File(getFilesDir(), "native-system"), "dc");
+                          boolean boot = new File(dcDir, "dc_boot.bin").isFile();
+                          boolean flash = new File(dcDir, "dc_flash.bin").isFile();
+                          if (boot && flash) {
+                              return "Dreamcast BIOS: dc_boot.bin and dc_flash.bin are added.";
+                          }
+                          if (boot) {
+                              return "Dreamcast BIOS: dc_boot.bin is added. dc_flash.bin is still missing — add it the same way.";
+                          }
+                          if (flash) {
+                              return "Dreamcast BIOS: dc_flash.bin is added. dc_boot.bin is still missing — add it the same way.";
+                          }
+                          return "Dreamcast BIOS: not added yet. Games can still try to start without it, but some games will not boot or save right until dc_boot.bin and dc_flash.bin are added.";
+                      } catch (Exception ignored) {
+                          return "Dreamcast BIOS: its state could not be read.";
+                      }
                   }
 
                   /* Native PS1 player: the page streams the game file
@@ -1468,7 +1722,14 @@ jobs:
                      Activity for the finished game file. */
                   private void launchNativePlayer(File gameFile) {
                       Intent i;
-                      if ("n64".equals(nativeSystem)) {
+                      if ("dreamcast".equals(nativeSystem)) {
+                          /* v2.1.36: Dreamcast games go to their
+                             own GL player (Flycast), never the
+                             main software player. No extras beyond
+                             the shared path/title below: the
+                             player always plays Flycast. */
+                          i = new Intent(MainActivity.this, NativeDcPlayerActivity.class);
+                      } else if ("n64".equals(nativeSystem)) {
                           /* v2.1.11: Parallel is the only N64
                              core (Mupen removed entirely). Setting
                              it here keeps the launch marker's core
@@ -1934,6 +2195,7 @@ jobs:
                              "sms".equals(ext) || "gg".equals(ext) || "a26".equals(ext) ||
                              "bin".equals(ext) || "chd".equals(ext) || "pbp".equals(ext) ||
                              "iso".equals(ext) || "img".equals(ext) ||
+                             "gdi".equals(ext) || "cdi".equals(ext) ||
                              "z64".equals(ext) || "n64".equals(ext) || "v64".equals(ext);
                   }
                   private String extOfName(String name) {
@@ -2243,6 +2505,83 @@ jobs:
                               g.put("support", support);
                               games.put(g);
                           }
+                          /* Pass 1b (v2.1.36): .gdi sheets — the
+                             Dreamcast mirror of the .cue pass
+                             above. A .gdi is a text sheet whose
+                             lines name the disc's track files
+                             (number, start, type, sector size,
+                             the track file name, offset); it
+                             becomes a Dreamcast game with those
+                             files claimed as support, matched
+                             tree-wide through the same byName
+                             index, its own folder winning a tie.
+                             A sheet that claims nothing lands in
+                             the notes, like a .cue. The names its
+                             lines claim are protected in pass 2
+                             (gdiNamed / gdiFolders), so a track
+                             file is never filed as a Genesis or
+                             PlayStation game of its own. */
+                          Set<String> gdiNamed = new HashSet<>();
+                          Set<String> gdiFolders = new HashSet<>();
+                          Pattern gdiLine = Pattern.compile("^\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+(?:\"([^\"]+)\"|(\\S+))");
+                          for (String[] d : docs) {
+                              if (!"gdi".equals(extOfName(d[1]))) continue;
+                              if (claimed.contains(d[0])) continue;
+                              gdiFolders.add(d[4]);
+                              Uri gdiUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]);
+                              String gdiText = readDocText(gdiUri, 256 * 1024);
+                              List<String> wants = new ArrayList<>();
+                              if (!gdiText.isEmpty()) {
+                                  for (String line : gdiText.split("\\r\\n|\\n|\\r")) {
+                                      Matcher m = gdiLine.matcher(line);
+                                      if (!m.find()) continue;
+                                      String named = m.group(1) != null ? m.group(1) : m.group(2);
+                                      if (named == null) continue;
+                                      String want = safeFileName(named).toLowerCase(Locale.US);
+                                      if (want.isEmpty() || wants.contains(want)) continue;
+                                      wants.add(want);
+                                      gdiNamed.add(want);
+                                  }
+                              }
+                              JSONArray support = new JSONArray();
+                              Set<String> supportNames = new HashSet<>();
+                              boolean crossFolder = false;
+                              for (String want : wants) {
+                                  List<String[]> bucket = byName.get(want);
+                                  if (bucket == null) continue;
+                                  String[] hit = null;
+                                  for (String[] cand : bucket) {
+                                      if (cand[4].equals(d[4])) { hit = cand; break; }
+                                  }
+                                  if (hit == null) hit = bucket.get(0);
+                                  if (claimed.contains(hit[0])) continue;
+                                  JSONObject s = new JSONObject();
+                                  s.put("name", hit[1]);
+                                  s.put("size", Long.parseLong(hit[3]));
+                                  s.put("docUri", DocumentsContract
+                                      .buildDocumentUriUsingTree(treeUri, hit[0]).toString());
+                                  support.put(s);
+                                  supportNames.add(want);
+                                  claimed.add(hit[0]);
+                                  if (!hit[4].equals(d[4])) crossFolder = true;
+                              }
+                              if (support.length() == 0) {
+                                  notes.put(titleOfName(d[1]) + ": the track files named in its Dreamcast sheet could not be found in the folder.");
+                                  continue;
+                              }
+                              if (crossFolder) {
+                                  notes.put(titleOfName(d[1]) + ": its track files were found in a different folder of your ROMs folder.");
+                              }
+                              JSONObject g = new JSONObject();
+                              g.put("title", titleOfName(d[1]));
+                              g.put("name", d[1]);
+                              g.put("ext", "gdi");
+                              g.put("system", "dreamcast");
+                              g.put("size", Long.parseLong(d[3]));
+                              g.put("docUri", gdiUri.toString());
+                              g.put("support", support);
+                              games.put(g);
+                          }
                           /* Pass 2: single-file games not claimed
                              by a .cue. v2.1.7: a .bin in a folder
                              that holds any .cue is a disc file,
@@ -2269,10 +2608,45 @@ jobs:
                               String ext = extOfName(d[1]);
                               if (!isFolderGameExt(ext)) continue;
                               if (claimed.contains(d[0])) continue;
+                              /* The Dreamcast BIOS files are
+                                 never games (v2.1.36): dc_boot.bin
+                                 and dc_flash.bin sitting in the
+                                 ROMs folder are the files the
+                                 Dreamcast BIOS setting copies, and
+                                 a .bin this size in a folder of
+                                 games would otherwise file under
+                                 Genesis or PlayStation. The same
+                                 guard lives in the page's own
+                                 classifier. */
+                              if ("dc_boot.bin".equalsIgnoreCase(d[1]) ||
+                                  "dc_flash.bin".equalsIgnoreCase(d[1])) continue;
                               String forcedSystem = null;
+                              if ("chd".equals(ext)) {
+                                  /* .chd is ambiguous (v2.1.36):
+                                     PlayStation uses it too. The
+                                     header and metadata region
+                                     (the first 16 KB) of a
+                                     Dreamcast GD-ROM CHD carries
+                                     the GD-ROM metadata tag CHGD
+                                     (older rips spell GD-ROM out);
+                                     finding either files the game
+                                     as Dreamcast, with a note.
+                                     Finding neither keeps today's
+                                     PlayStation behaviour — the
+                                     page classifies a system-less
+                                     .chd as PlayStation. */
+                                  String head = readDocText(
+                                      DocumentsContract.buildDocumentUriUsingTree(treeUri, d[0]), 16 * 1024);
+                                  if (head.contains("CHGD") || head.contains("GD-ROM")) {
+                                      forcedSystem = "dreamcast";
+                                      notes.put(titleOfName(d[1]) + ": filed under Dreamcast because its disc image carries the GD-ROM mark.");
+                                  }
+                              }
                               if ("bin".equals(ext)) {
                                   if (cueFolders.contains(d[4])) continue;
                                   if (cueNamed.contains(safeFileName(d[1]).toLowerCase(Locale.US))) continue;
+                                  if (gdiFolders.contains(d[4])) continue;
+                                  if (gdiNamed.contains(safeFileName(d[1]).toLowerCase(Locale.US))) continue;
                                   long binSize = Long.parseLong(d[3]);
                                   if (binSize > 0 && (binSize % 2352L == 0L || binSize > 16L * 1024L * 1024L)) {
                                       forcedSystem = "psx";
@@ -2857,6 +3231,65 @@ jobs:
                               }
                           }
 
+                          /* A .gdi's track spellings (v2.1.36):
+                             the same treatment as the .cue block
+                             above, with the .gdi line shape — the
+                             sheet names the track files the core
+                             will ask for, and a spelling that
+                             differs from the display name gets its
+                             own link to the same descriptor. A
+                             spelling that names no claimed file,
+                             or would steal a different file's link
+                             name, declines the farm; the copy
+                             route, which rewrites the sheet,
+                             serves those. */
+                          if ("gdi".equals(extOfName(mainName))) {
+                              String gdiText = readDocText(docUri, 256 * 1024);
+                              if (gdiText.isEmpty()) {
+                                  farmFailure = "the game's sheet could not be read from your folder.";
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                              Pattern gdiLine = Pattern.compile("^\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+(?:\"([^\"]+)\"|(\\S+))");
+                              boolean sawTrack = false;
+                              for (String line : gdiText.split("\\r\\n|\\n|\\r")) {
+                                  Matcher m = gdiLine.matcher(line);
+                                  if (!m.find()) continue;
+                                  sawTrack = true;
+                                  String spelling = m.group(1) != null ? m.group(1) : m.group(2);
+                                  if (spelling == null || spelling.isEmpty() || spelling.contains("/")) {
+                                      farmFailure = "the game's sheet points at a file in another folder.";
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  String want = safeFileName(spelling).toLowerCase(Locale.US);
+                                  int match = -1;
+                                  for (int i = 0; i < supNames.size(); i++) {
+                                      if (safeFileName(supNames.get(i)).toLowerCase(Locale.US).equals(want)) {
+                                          match = i;
+                                          break;
+                                      }
+                                  }
+                                  if (match < 0) {
+                                      farmFailure = "the game's sheet names a track file that is not in the folder list.";
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  Integer prev = links.get(spelling);
+                                  if (prev != null && prev.intValue() != match + 1) {
+                                      farmFailure = "the game's sheet names do not line up with the folder files.";
+                                      deleteRecursive(farmDir);
+                                      return null;
+                                  }
+                                  links.put(spelling, match + 1);
+                              }
+                              if (!sawTrack) {
+                                  farmFailure = "the game's sheet does not name any track file.";
+                                  deleteRecursive(farmDir);
+                                  return null;
+                              }
+                          }
+
                           /* Open every descriptor and prove each
                              one seekable before laying any link. */
                           ParcelFileDescriptor main = getContentResolver().openFileDescriptor(docUri, "r");
@@ -3010,6 +3443,76 @@ jobs:
                       }
                   }
 
+                  /* v2.1.36: rewrite a copied .gdi sheet's
+                     track file names to the names its track
+                     files were actually copied under — the
+                     Dreamcast mirror of rewriteCopiedCueSheet
+                     above, with the .gdi line shape (track
+                     number, start, type, sector size, the track
+                     file name, offset). The copy flattens every
+                     file to its baseNameOf form while the sheet
+                     is copied verbatim, so without this the
+                     player opens the sheet, cannot find the
+                     tracks it names, and the launch fails.
+                     Returns false only when the copied sheet
+                     cannot be read or written back. */
+                  private boolean rewriteCopiedGdiSheet(File dir, File gdiFile, String supportJson) {
+                      try {
+                          java.util.HashMap<String, String> copied = new java.util.HashMap<>();
+                          try {
+                              JSONArray support = new JSONArray(supportJson == null ? "[]" : supportJson);
+                              for (int i = 0; i < support.length(); i++) {
+                                  String copiedName = baseNameOf(support.getJSONObject(i).optString("name", ""));
+                                  if (!copiedName.isEmpty()) {
+                                      copied.put(copiedName.toLowerCase(Locale.US), copiedName);
+                                  }
+                              }
+                          } catch (Exception ignored) {}
+                          byte[] raw;
+                          FileInputStream in = new FileInputStream(gdiFile);
+                          try {
+                              java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                              byte[] buf = new byte[16384];
+                              int n;
+                              long total = 0;
+                              while ((n = in.read(buf)) > 0) {
+                                  bos.write(buf, 0, n);
+                                  total += n;
+                                  if (total > 1024 * 1024) return false;
+                              }
+                              raw = bos.toByteArray();
+                          } finally { in.close(); }
+                          String text = new String(raw, "UTF-8");
+                          Pattern gdiQuoted = Pattern.compile("^(\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+\")([^\"]+)(\".*)$");
+                          Pattern gdiBare = Pattern.compile("^(\\s*\\d+\\s+\\d+\\s+\\d+\\s+\\d+\\s+)([^\\s\"]+)(\\s.*)?$");
+                          String[] lines = text.split("\\r\\n|\\n|\\r", -1);
+                          StringBuilder sb = new StringBuilder();
+                          for (int i = 0; i < lines.length; i++) {
+                              String line = lines[i];
+                              Matcher m = gdiQuoted.matcher(line);
+                              if (m.matches()) {
+                                  String flat = baseNameOf(m.group(2));
+                                  String mapped = copied.get(flat.toLowerCase(Locale.US));
+                                  line = m.group(1) + (mapped != null ? mapped : flat) + m.group(3);
+                              } else {
+                                  Matcher mb = gdiBare.matcher(line);
+                                  if (mb.matches()) {
+                                      String flat = baseNameOf(mb.group(2));
+                                      String mapped = copied.get(flat.toLowerCase(Locale.US));
+                                      line = mb.group(1) + "\"" + (mapped != null ? mapped : flat) + "\"" + (mb.group(3) == null ? "" : mb.group(3));
+                                  }
+                              }
+                              if (i > 0) sb.append("\n");
+                              sb.append(line);
+                          }
+                          FileOutputStream out = new FileOutputStream(gdiFile);
+                          try { out.write(sb.toString().getBytes("UTF-8")); } finally { out.close(); }
+                          return true;
+                      } catch (Exception e) {
+                          return false;
+                      }
+                  }
+
                   /* Route C as a callable step — copy the folder
                      game into the extract-once cache through the
                      ContentResolver (the channel the folder grant
@@ -3143,6 +3646,16 @@ jobs:
                              for the failure this fixes). */
                           if ("cue".equals(extOfName(mainName)) &&
                                   !rewriteCopiedCueSheet(tmpDir, mainFile, supportJson)) {
+                              deleteRecursive(tmpDir);
+                              folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
+                              return null;
+                          }
+                          /* v2.1.36: the same rewrite for a
+                             copied .gdi sheet, before the record
+                             is written (see
+                             rewriteCopiedGdiSheet). */
+                          if ("gdi".equals(extOfName(mainName)) &&
+                                  !rewriteCopiedGdiSheet(tmpDir, mainFile, supportJson)) {
                               deleteRecursive(tmpDir);
                               folderCopyFailure = "A file this game needs could not be read from your ROMs folder.";
                               return null;
@@ -3916,6 +4429,7 @@ jobs:
                      that is set, so Justin hears one message. */
                   checkN64CrashReport();
                   checkMainCrashReport();
+                  checkDcCrashReport();
                   checkSilentPlayerDeath();
               }
 
@@ -4052,6 +4566,34 @@ jobs:
                       String text;
                       if (sys != null) {
                           text = sys + " closed because of a crash in the game code, signal " + sig + ".";
+                      } else {
+                          text = "The game closed because of a crash in the game code, signal " + sig + ".";
+                      }
+                      speakCrashSummary(text);
+                      crashReportSpoken = true;
+                  } catch (Exception ignored) {}
+              }
+
+              /* Dreamcast-player crash recorder (v2.1.36): the
+                 mirror of checkN64CrashReport for
+                 filesDir/dc-crash.txt, written by the Dreamcast
+                 bridge's recorder when the Dreamcast player dies
+                 in native code. Runs after the other two checks;
+                 when it fires it sets crashReportSpoken so the
+                 silent-death path does not speak a second, vaguer
+                 message over it. */
+              private void checkDcCrashReport() {
+                  try {
+                      File f = new File(getFilesDir(), DC_CRASH_FILE);
+                      if (!f.exists() || f.length() == 0) return;
+                      String fp = f.length() + "|" + f.lastModified();
+                      String dismissed = getSharedPreferences(PLAYER_PREFS, MODE_PRIVATE).getString(DC_CRASH_DISMISSED_KEY, "");
+                      if (fp.equals(dismissed)) return;
+                      String core = readCrashField(f, "core ");
+                      int sig = readCrashSignal(f);
+                      String text;
+                      if (core != null && !core.isEmpty() && !"(none)".equals(core) && !"(unknown)".equals(core)) {
+                          text = "Dreamcast closed because of a crash in the game code, signal " + sig + ".";
                       } else {
                           text = "The game closed because of a crash in the game code, signal " + sig + ".";
                       }
@@ -4351,6 +4893,18 @@ jobs:
                           evalJs("if(window.__biosPickResult)window.__biosPickResult(false,'');");
                       }
                   }
+                  if (requestCode == DC_BIOS_FILE_REQUEST) {
+                      /* Dreamcast BIOS pick (v2.1.36): copy the
+                         picked file into the system directory's
+                         dc subfolder under the name Flycast
+                         expects; the page is told true or false
+                         and re-reads the status line either way. */
+                      if (resultCode == Activity.RESULT_OK && data != null && data.getData() != null) {
+                          handleDcBiosPick(data.getData());
+                      } else {
+                          evalJs("if(window.__dcBiosPickResult)window.__dcBiosPickResult(false);");
+                      }
+                  }
               }
 
               /* PlayStation BIOS install (v2.1.10): copy the picked
@@ -4423,6 +4977,69 @@ jobs:
                           final String doneName = installed;
                           evalJs("if(window.__biosPickResult)window.__biosPickResult(" +
                               (doneName.isEmpty() ? "false" : "true") + ",'" + escapeJs(doneName) + "');");
+                      }
+                  }).start();
+              }
+
+              /* Dreamcast BIOS install (v2.1.36): copy the
+                 picked file into filesDir/native-system/dc/ —
+                 the dc subfolder of the system directory, where
+                 Flycast looks for its BIOS — under the exact
+                 name the core expects: a pick whose name says
+                 flash becomes dc_flash.bin, any other pick
+                 becomes dc_boot.bin (the status line on the
+                 library screen then says which file is still
+                 missing, so the second pick adds it). Nothing
+                 outside the dc subfolder is touched: the
+                 PlayStation BIOS lives one level up, and this
+                 flow never deletes anything. The copy runs on a
+                 background thread; the result goes to the page
+                 either way. Lives at MainActivity level because
+                 onActivityResult calls it. */
+              private void handleDcBiosPick(final Uri uri) {
+                  new Thread(new Runnable() {
+                      @Override public void run() {
+                          boolean ok = false;
+                          try {
+                              String display = null;
+                              Cursor c = null;
+                              try {
+                                  c = getContentResolver().query(uri, null, null, null, null);
+                                  if (c != null && c.moveToFirst()) {
+                                      int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                      if (idx >= 0) display = c.getString(idx);
+                                  }
+                              } finally {
+                                  if (c != null) c.close();
+                              }
+                              String picked = safeFileName(display);
+                              if (picked.isEmpty()) throw new Exception("no file name");
+                              String target = picked.toLowerCase(Locale.US).contains("flash")
+                                  ? "dc_flash.bin" : "dc_boot.bin";
+                              File dir = new File(new File(getFilesDir(), "native-system"), "dc");
+                              if (!dir.exists()) dir.mkdirs();
+                              File out = new File(dir, target);
+                              InputStream in = null;
+                              FileOutputStream fos = null;
+                              try {
+                                  in = getContentResolver().openInputStream(uri);
+                                  if (in == null) throw new Exception("could not open the picked file");
+                                  fos = new FileOutputStream(out);
+                                  byte[] buf = new byte[65536];
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                                  fos.flush();
+                              } finally {
+                                  if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+                                  if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+                              }
+                              ok = out.isFile() && out.length() > 0;
+                          } catch (Exception e) {
+                              ok = false;
+                          }
+                          final boolean done = ok;
+                          evalJs("if(window.__dcBiosPickResult)window.__dcBiosPickResult(" +
+                              (done ? "true" : "false") + ");");
                       }
                   }).start();
               }
