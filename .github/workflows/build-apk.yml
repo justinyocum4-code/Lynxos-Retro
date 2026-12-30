@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.37'
+        default: '2.1.38'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '99'
+        default: '100'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Scanner fix: Dreamcast games that come with a cue sheet now file under Dreamcast instead of PlayStation, as one game.'
+        default: 'Scanner fix, second pass: Dreamcast cue sheets are now recognised by the high-density area marker in the sheet, so Sonic Adventure and games like it file under Dreamcast.'
 
 jobs:
   build:
@@ -2384,7 +2384,26 @@ jobs:
                              track files by name shape whether or
                              not the sheet claimed them, so drifted
                              track names no longer file as lone
-                             PlayStation CD images. */
+                             PlayStation CD images.
+                             v2.1.38: the 45000-frame rule alone
+                             never fired on Justin's real Sonic
+                             Adventure sheet (device test, Dec 30,
+                             2026). A multi-file GD-ROM cue gives
+                             every track its own FILE, and each
+                             file's INDEX positions restart at
+                             00:00:00, so no track sits at 45000
+                             in the sheet. Two further signals in
+                             such a sheet now name the set as
+                             Dreamcast: a REM line marking the
+                             HIGH-DENSITY AREA (a GD-ROM-only
+                             marker; the SINGLE-DENSITY AREA line
+                             is its companion), and — for sheets
+                             whose REM lines were stripped — the
+                             shape across FILEs: data tracks in
+                             separate files with an audio track
+                             between them. The 45000 rule stays
+                             for single-file sheets, where the
+                             positions are absolute. */
                           java.util.Map<String, List<String[]>> byName = new java.util.HashMap<>();
                           for (String[] d : docs) {
                               if (DocumentsContract.Document.MIME_TYPE_DIR.equals(d[2])) continue;
@@ -2464,6 +2483,16 @@ jobs:
                              side. */
                           Pattern trackLine = Pattern.compile("(?i)^\\s*TRACK\\s+(\\d+)\\s+(\\S+)");
                           Pattern indexLine = Pattern.compile("(?i)^\\s*INDEX\\s+01\\s+(\\d+):(\\d+):(\\d+)");
+                          /* v2.1.38: a REM line in the sheet
+                             that mentions HIGH-DENSITY — the
+                             GD-ROM's high-density area marker.
+                             Density areas exist only on GD-ROM
+                             sheets; no PlayStation or Sega CD
+                             sheet carries one. (The companion
+                             SINGLE-DENSITY marker corroborates
+                             the same rips but never classifies
+                             on its own.) */
+                          Pattern remLine = Pattern.compile("(?i)^\\s*REM\\s+.*HIGH-DENSITY");
                           for (String[] d : docs) {
                               if (!"cue".equals(extOfName(d[1]))) continue;
                               cueFolders.add(d[4]);
@@ -2474,16 +2503,44 @@ jobs:
                               List<String> wants = new ArrayList<>();
                               /* v2.1.37: set when the sheet's
                                  layout is the Dreamcast fingerprint
-                                 (see the patterns above). */
+                                 (see the patterns above).
+                                 v2.1.38: dcWhy names the signal
+                                 that fired, for the filing note;
+                                 shapeKinds / shapeFiles remember
+                                 each track's kind (1 data, 2
+                                 audio, 0 other) and which FILE
+                                 entry it sits under, for the
+                                 shape backstop after the loop. */
                               boolean dcLayout = false;
+                              String dcWhy = null;
+                              List<Integer> shapeKinds = new ArrayList<>();
+                              List<Integer> shapeFiles = new ArrayList<>();
                               if (!cueText.isEmpty()) {
                                   int trackNo = 0;
                                   String trackType = null;
+                                  int fileNo = -1;
                                   for (String line : cueText.split("\\r\\n|\\n|\\r")) {
+                                      Matcher rm = remLine.matcher(line);
+                                      if (rm.find()) {
+                                          /* v2.1.38, the primary
+                                             signal: the sheet
+                                             itself marks a
+                                             high-density area.
+                                             Only a GD-ROM sheet
+                                             carries one. */
+                                          dcLayout = true;
+                                          if (dcWhy == null) dcWhy = "it marks a high-density area";
+                                          continue;
+                                      }
                                       Matcher tm = trackLine.matcher(line);
                                       if (tm.find()) {
                                           trackNo++;
                                           trackType = tm.group(2).toUpperCase(Locale.US);
+                                          shapeKinds.add((trackType.startsWith("MODE1/") ||
+                                                  trackType.startsWith("MODE2/") ||
+                                                  trackType.startsWith("CDI/")) ? 1 :
+                                                  ("AUDIO".equals(trackType) ? 2 : 0));
+                                          shapeFiles.add(fileNo);
                                           continue;
                                       }
                                       Matcher im = indexLine.matcher(line);
@@ -2498,17 +2555,46 @@ jobs:
                                                    trackType.startsWith("MODE2/") ||
                                                    trackType.startsWith("CDI/"))) {
                                               dcLayout = true;
+                                              if (dcWhy == null) dcWhy = "a data track at the high-density mark";
                                           }
                                           continue;
                                       }
                                       Matcher m = fileLine.matcher(line);
                                       if (!m.find()) continue;
+                                      fileNo++;
                                       String named = m.group(1) != null ? m.group(1) : m.group(2);
                                       if (named == null) continue;
                                       String want = safeFileName(named).toLowerCase(Locale.US);
                                       if (want.isEmpty() || wants.contains(want)) continue;
                                       wants.add(want);
                                       cueNamed.add(want);
+                                  }
+                                  if (!dcLayout) {
+                                      /* v2.1.38 backstop, for a
+                                         sheet whose REM lines were
+                                         stripped: data tracks in
+                                         separate FILEs with an
+                                         audio track between them
+                                         in track order — the
+                                         GD-ROM's two data areas
+                                         split by its audio area.
+                                         A PlayStation sheet holds
+                                         exactly one data track,
+                                         so this shape cannot be
+                                         one. */
+                                      for (int a = 0; a < shapeKinds.size() && !dcLayout; a++) {
+                                          if (shapeKinds.get(a) != 1) continue;
+                                          boolean audioBetween = false;
+                                          for (int b = a + 1; b < shapeKinds.size(); b++) {
+                                              if (shapeKinds.get(b) == 2) { audioBetween = true; continue; }
+                                              if (audioBetween && shapeKinds.get(b) == 1 &&
+                                                      !shapeFiles.get(b).equals(shapeFiles.get(a))) {
+                                                  dcLayout = true;
+                                                  dcWhy = "data tracks in separate files with audio between them";
+                                                  break;
+                                              }
+                                          }
+                                      }
                                   }
                               }
                               JSONArray support = new JSONArray();
@@ -2636,10 +2722,14 @@ jobs:
                                  .chd GD-ROM sniff). No fingerprint
                                  means no system key, and the page
                                  files the set as PlayStation
-                                 exactly as it always has. */
+                                 exactly as it always has.
+                                 v2.1.38: the fingerprint now also
+                                 covers the density-area signals
+                                 (see the cue pass), not only the
+                                 45000-frame layout. */
                               if (dcLayout) {
                                   g.put("system", "dreamcast");
-                                  notes.put(titleOfName(d[1]) + ": filed under Dreamcast because its sheet shows the Dreamcast disc layout (a data track at the high-density mark).");
+                                  notes.put(titleOfName(d[1]) + ": filed under Dreamcast because its sheet shows the Dreamcast disc layout (" + dcWhy + ").");
                               }
                               g.put("size", Long.parseLong(d[3]));
                               g.put("docUri", cueUri.toString());
