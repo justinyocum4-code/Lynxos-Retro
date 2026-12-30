@@ -40,10 +40,10 @@
      v1.5.0 page): dark cards in the current library look, the
      record text near-white and copyable; the crash record
      keeps its line breaks and scrolls past a cap. */
-  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap, #n64AudioDiagWrap, #n64MenuOutcomeWrap, #mainMenuOutcomeWrap, #padKeyServiceWrap, #padKeyPlayerWrap, #exitTraceWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
+  #lastPlayerCloseWrap, #lastN64CrashWrap, #lastMainCrashWrap, #lastDcCrashWrap, #ps1AudioDiagWrap, #n64ScreenReportWrap, #n64AudioDiagWrap, #n64MenuOutcomeWrap, #dcScreenReportWrap, #dcAudioDiagWrap, #dcMenuOutcomeWrap, #mainMenuOutcomeWrap, #padKeyServiceWrap, #padKeyPlayerWrap, #padKeyDcPlayerWrap, #exitTraceWrap { background: #26262B; border: 1px solid #3A3A41; border-radius: 16px; padding: 16px; margin: 12px 0; }
   #exitTrace { white-space: pre-line; }
   #lastPlayerClose, #ps1AudioDiag, #n64ScreenReport, #n64AudioDiag, #n64MenuOutcome, #mainMenuOutcome, #padKeyService, #padKeyPlayer { color: #F2F2F2; font-weight: bold; font-size: 16px; margin: 0 0 8px 0; }
-  #lastN64Crash, #lastMainCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
+  #lastN64Crash, #lastMainCrash, #lastDcCrash { color: #F2F2F2; font-weight: bold; font-size: 16px; white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow-y: auto; margin: 0 0 8px 0; }
   #gameList { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; }
   #gameList li { display: flex; flex-direction: column; }
   @media (min-width: 720px) {
@@ -85,7 +85,7 @@
   body.tv h2 { font-size: 38px; }
   body.tv button { font-size: 28px; min-height: 76px; padding: 16px 28px; }
   body.tv button:focus, body.tv input:focus, body.tv select:focus { outline-width: 5px; outline-offset: 3px; }
-  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport, body.tv #n64AudioDiag, body.tv #n64MenuOutcome, body.tv #mainMenuOutcome, body.tv #padKeyService, body.tv #padKeyPlayer { font-size: 22px; }
+  body.tv #lastPlayerClose, body.tv #lastN64Crash, body.tv #lastMainCrash, body.tv #lastDcCrash, body.tv #ps1AudioDiag, body.tv #n64ScreenReport, body.tv #n64AudioDiag, body.tv #n64MenuOutcome, body.tv #dcScreenReport, body.tv #dcAudioDiag, body.tv #dcMenuOutcome, body.tv #mainMenuOutcome, body.tv #padKeyService, body.tv #padKeyPlayer, body.tv #padKeyDcPlayer { font-size: 22px; }
   body.tv { background: #1A1A1E; }
   /* v2.1.19: the TV games view is one console's cards in a
      grid (the v2.1.17 all-consoles rows are gone). */
@@ -208,6 +208,10 @@
       <p id="lastMainCrash" role="status"></p>
       <button type="button" id="dismissLastMainCrashBtn">Dismiss</button>
     </div>
+    <div id="lastDcCrashWrap" hidden>
+      <p id="lastDcCrash" role="status"></p>
+      <button type="button" id="dismissLastDcCrashBtn">Dismiss</button>
+    </div>
     <div id="ps1AudioDiagWrap" hidden>
       <p id="ps1AudioDiag" role="status"></p>
       <button type="button" id="dismissPs1DiagBtn">Dismiss</button>
@@ -223,6 +227,18 @@
     <div id="n64MenuOutcomeWrap" hidden>
       <p id="n64MenuOutcome" role="status"></p>
       <button type="button" id="dismissN64MenuOutcomeBtn">Dismiss</button>
+    </div>
+    <div id="dcScreenReportWrap" hidden>
+      <p id="dcScreenReport" role="status"></p>
+      <button type="button" id="dismissDcScreenBtn">Dismiss</button>
+    </div>
+    <div id="dcAudioDiagWrap" hidden>
+      <p id="dcAudioDiag" role="status"></p>
+      <button type="button" id="dismissDcAudioDiagBtn">Dismiss</button>
+    </div>
+    <div id="dcMenuOutcomeWrap" hidden>
+      <p id="dcMenuOutcome" role="status"></p>
+      <button type="button" id="dismissDcMenuOutcomeBtn">Dismiss</button>
     </div>
     <div id="mainMenuOutcomeWrap" hidden>
       <p id="mainMenuOutcome" role="status"></p>
@@ -244,6 +260,10 @@
     <div id="padKeyPlayerWrap" hidden>
       <p id="padKeyPlayer" role="status"></p>
       <button type="button" id="dismissPadKeyPlayerBtn">Dismiss</button>
+    </div>
+    <div id="padKeyDcPlayerWrap" hidden>
+      <p id="padKeyDcPlayer" role="status"></p>
+      <button type="button" id="dismissPadKeyDcPlayerBtn">Dismiss</button>
     </div>
     <!-- Exit trace (v2.1.28): the rolling log of the last
          steps of a game session's way out — the player's
@@ -284,9 +304,11 @@
       <button type="button" id="romsFolderBtn">Pick ROMs folder</button>
       <button type="button" id="rescanFolderBtn">Rescan folder</button>
       <button type="button" id="psBiosBtn">PlayStation BIOS</button>
+      <button type="button" id="dcBiosBtn">Dreamcast BIOS</button>
     </div>
     <p class="note" id="romsFolderNote">Pick the folder where your games already are, once. Every game in it is added here automatically and plays right where it sits — no uploading, no downloading.</p>
     <p class="note" id="psBiosStatus" role="status">PlayStation BIOS: not set — a built-in substitute is used.</p>
+    <p class="note" id="dcBiosStatus" role="status">Dreamcast BIOS: not added yet. Games can still try to start without it, but some games will not boot or save right until dc_boot.bin and dc_flash.bin are added.</p>
   </main>
 
   <!-- TV reports (v2.1.17): on TV the library's report blocks
@@ -381,7 +403,8 @@
     { id: 'atari2600', label: 'Atari 2600', core: 'atari2600' },
     { id: 'nds', label: 'Nintendo DS', core: 'nds' },
     { id: 'psx', label: 'PlayStation', core: 'psx' },
-    { id: 'n64', label: 'Nintendo 64', core: 'n64' }
+    { id: 'n64', label: 'Nintendo 64', core: 'n64' },
+    { id: 'dreamcast', label: 'Dreamcast', core: 'dreamcast' }
   ];
 
   function systemLabel(id) {
@@ -979,6 +1002,138 @@
     if (wrap) wrap.hidden = true;
   }
 
+  // Dreamcast crash recorder (v2.1.36): the Dreamcast
+  // bridge writes dc-crash.txt when the Dreamcast player dies
+  // in native code; the page shows it here like the other
+  // crash blocks — dismissing only marks it seen, and a new
+  // crash shows again.
+  function refreshLastDcCrash() {
+    try {
+      var el = $('lastDcCrash'), wrap = $('lastDcCrashWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastDcCrash) {
+        record = window.LynxosRetro.getLastDcCrash() || '';
+      }
+      if (record) {
+        el.textContent = 'Last crash: ' + record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearLastDcCrash() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastDcCrash) {
+        window.LynxosRetro.clearLastDcCrash();
+      }
+    } catch (e) {}
+    var el = $('lastDcCrash'), wrap = $('lastDcCrashWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Dreamcast screen report (v2.1.36): the same one-line
+  // per-launch measurement as the N64 screen report, from the
+  // Dreamcast player's own record. Shown as stored, with the
+  // same Dismiss; not cleared when a game starts.
+  function refreshDcScreenReport() {
+    try {
+      var el = $('dcScreenReport'), wrap = $('dcScreenReportWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastDcScreenReport) {
+        record = window.LynxosRetro.getLastDcScreenReport() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearDcScreenReport() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastDcScreenReport) {
+        window.LynxosRetro.clearLastDcScreenReport();
+      }
+    } catch (e) {}
+    var el = $('dcScreenReport'), wrap = $('dcScreenReportWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Dreamcast sound report (v2.1.36): the Dreamcast player's
+  // per-second sound measurement, on the same pattern as the
+  // N64 sound report. Shown as stored, with the same Dismiss;
+  // not cleared when a game starts.
+  function refreshDcAudioDiag() {
+    try {
+      var el = $('dcAudioDiag'), wrap = $('dcAudioDiagWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastDcAudioDiag) {
+        record = window.LynxosRetro.getLastDcAudioDiag() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearDcAudioDiag() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastDcAudioDiag) {
+        window.LynxosRetro.clearLastDcAudioDiag();
+      }
+    } catch (e) {}
+    var el = $('dcAudioDiag'), wrap = $('dcAudioDiagWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Dreamcast menu outcomes (v2.1.36): the Dreamcast player's
+  // menu persists one line per action, like the N64 line;
+  // the latest shows here until dismissed or overwritten.
+  function refreshDcMenuOutcome() {
+    try {
+      var el = $('dcMenuOutcome'), wrap = $('dcMenuOutcomeWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastDcMenuOutcome) {
+        record = window.LynxosRetro.getLastDcMenuOutcome() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearDcMenuOutcome() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastDcMenuOutcome) {
+        window.LynxosRetro.clearLastDcMenuOutcome();
+      }
+    } catch (e) {}
+    var el = $('dcMenuOutcome'), wrap = $('dcMenuOutcomeWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
   // In-game menu outcomes, main player (v2.1.27): the same
   // one-line record for the main player's menu (every system
   // except Nintendo 64 and DS), persisted and dismissed
@@ -1072,6 +1227,39 @@
       }
     } catch (e) {}
     var el = $('padKeyPlayer'), wrap = $('padKeyPlayerWrap');
+    if (el) el.textContent = '';
+    if (wrap) wrap.hidden = true;
+  }
+
+  // Controller key check, Dreamcast player (v2.1.36): the
+  // Dreamcast player's last-received key line, the mirror of
+  // the N64 player's line above, on its own record so the two
+  // players never overwrite each other.
+  function refreshPadKeyDcPlayer() {
+    try {
+      var el = $('padKeyDcPlayer'), wrap = $('padKeyDcPlayerWrap');
+      if (!el || !wrap) return;
+      var record = '';
+      if (window.LynxosRetro && window.LynxosRetro.getLastDcPlayerKey) {
+        record = window.LynxosRetro.getLastDcPlayerKey() || '';
+      }
+      if (record) {
+        el.textContent = record;
+        wrap.hidden = false;
+      } else {
+        el.textContent = '';
+        wrap.hidden = true;
+      }
+    } catch (e) {}
+  }
+
+  function clearPadKeyDcPlayer() {
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.clearLastDcPlayerKey) {
+        window.LynxosRetro.clearLastDcPlayerKey();
+      }
+    } catch (e) {}
+    var el = $('padKeyDcPlayer'), wrap = $('padKeyDcPlayerWrap');
     if (el) el.textContent = '';
     if (wrap) wrap.hidden = true;
   }
@@ -1195,7 +1383,8 @@
     atari2600: '<path d="M28 64h64l7 13H21z" fill="#33333A" stroke="#D97C2B"/><path d="M60 64V38" stroke="#17171B"/><circle cx="60" cy="31" r="7" fill="#232327" stroke="#55555E"/><circle cx="85" cy="69" r="3" fill="#E5484D" stroke="none"/>',
     nds: '<rect x="34" y="7" width="52" height="29" rx="4" fill="#3A3A41" stroke="#6E6E77"/><rect x="34" y="48" width="52" height="29" rx="4" fill="#C9C9CF" stroke="#83838B"/><path d="M34 42h52" stroke="#6E6E77"/><rect x="48" y="14" width="24" height="15" fill="#A9BCC4" stroke="#55555E"/><path d="M44 60v10M39 65h10" stroke="#2A2A30"/><circle cx="76" cy="62" r="3" fill="#2A2A30" stroke="none"/>',
     psx: '<path d="M20 25h80v13l-9 25c-1 4-7 5-9 1l-7-17H45l-7 17c-2 4-8 3-9-1l-9-25z" fill="#C9C9CF" stroke="#7E7E88"/><path d="M36 32v12M30 38h12" stroke="#2A2A30"/><circle cx="86" cy="33" r="4" fill="#3BB273" stroke="none"/><circle cx="95" cy="40" r="4" fill="#E5484D" stroke="none"/><circle cx="77" cy="40" r="4" fill="#E58BB1" stroke="none"/><circle cx="86" cy="47" r="4" fill="#4C7DD9" stroke="none"/>',
-    n64: '<path d="M16 24h88v14c0 7-5 11-11 15l-5 16c-1 4-7 4-9 0l-6-14c-2-5-9-5-11 0l-6 14c-2 4-8 4-9 0l-5-16c-6-4-11-8-11-15z" fill="#B9B9C0" stroke="#7A7A84"/><path d="M36 30v10M31 35h10" stroke="#2A2A30"/><circle cx="60" cy="33" r="6" fill="#7A7A84" stroke="#2A2A30"/><circle cx="60" cy="48" r="3" fill="#E5484D" stroke="none"/><circle cx="94" cy="42" r="4" fill="#3BB273" stroke="none"/><circle cx="84" cy="34" r="3" fill="#4C7DD9" stroke="none"/><circle cx="89" cy="29" r="2" fill="#FFD700" stroke="none"/><circle cx="89" cy="50" r="2" fill="#FFD700" stroke="none"/><circle cx="78" cy="39" r="2" fill="#FFD700" stroke="none"/><circle cx="99" cy="38" r="2" fill="#FFD700" stroke="none"/>'
+    n64: '<path d="M16 24h88v14c0 7-5 11-11 15l-5 16c-1 4-7 4-9 0l-6-14c-2-5-9-5-11 0l-6 14c-2 4-8 4-9 0l-5-16c-6-4-11-8-11-15z" fill="#B9B9C0" stroke="#7A7A84"/><path d="M36 30v10M31 35h10" stroke="#2A2A30"/><circle cx="60" cy="33" r="6" fill="#7A7A84" stroke="#2A2A30"/><circle cx="60" cy="48" r="3" fill="#E5484D" stroke="none"/><circle cx="94" cy="42" r="4" fill="#3BB273" stroke="none"/><circle cx="84" cy="34" r="3" fill="#4C7DD9" stroke="none"/><circle cx="89" cy="29" r="2" fill="#FFD700" stroke="none"/><circle cx="89" cy="50" r="2" fill="#FFD700" stroke="none"/><circle cx="78" cy="39" r="2" fill="#FFD700" stroke="none"/><circle cx="99" cy="38" r="2" fill="#FFD700" stroke="none"/>',
+    dreamcast: '<rect x="8" y="26" width="104" height="34" rx="15" fill="#C9C9CF" stroke="#7E7E88"/><circle cx="33" cy="43" r="8" fill="#E8E8EC" stroke="#7A7A84"/><path d="M53 36v10M48 41h10" stroke="#2A2A30"/><rect x="64" y="30" width="12" height="9" fill="#9DB45C" stroke="#5A6644"/><circle cx="93" cy="34" r="3.5" fill="#FFD700" stroke="none"/><circle cx="84" cy="42" r="3.5" fill="#4C7DD9" stroke="none"/><circle cx="102" cy="42" r="3.5" fill="#E5484D" stroke="none"/><circle cx="93" cy="50" r="3.5" fill="#3BB273" stroke="none"/>'
   };
   var TV_SETTING_GLYPHS = {
     rescan: '<path d="M90 28a27 27 0 1 0 6 17"/><path d="M97 12v17H80"/>',
@@ -1230,6 +1419,7 @@
       { id: 'tvSetFolder', label: 'ROMs folder', glyph: TV_SETTING_GLYPHS.folder, run: pickRomsFolder },
       { id: 'tvSetAdd', label: 'Add a game', glyph: TV_SETTING_GLYPHS.add, run: goAddGame },
       { id: 'tvSetBios', label: 'PlayStation BIOS', glyph: TV_SETTING_GLYPHS.bios, run: pickBiosFile },
+      { id: 'tvSetDcBios', label: 'Dreamcast BIOS', glyph: TV_SETTING_GLYPHS.bios, run: pickDcBiosFile },
       { id: 'tvSetReports', label: 'Reports', glyph: TV_SETTING_GLYPHS.reports, run: openTvReports }
     ].forEach(function (item) {
       var li = document.createElement('li');
@@ -1346,7 +1536,7 @@
     if (!IS_TV) return;
     var home = $('tvReportsHome');
     if (!home) return;
-    ['romsFolderNote', 'psBiosStatus', 'scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap', 'exitTraceWrap'].forEach(function (id) {
+    ['romsFolderNote', 'psBiosStatus', 'dcBiosStatus', 'scanWarnings', 'lastPlayerCloseWrap', 'lastN64CrashWrap', 'lastMainCrashWrap', 'lastDcCrashWrap', 'ps1AudioDiagWrap', 'n64ScreenReportWrap', 'n64AudioDiagWrap', 'n64MenuOutcomeWrap', 'dcScreenReportWrap', 'dcAudioDiagWrap', 'dcMenuOutcomeWrap', 'mainMenuOutcomeWrap', 'padKeyServiceWrap', 'padKeyPlayerWrap', 'padKeyDcPlayerWrap', 'exitTraceWrap'].forEach(function (id) {
       var el = $(id);
       if (el) home.appendChild(el);
     });
@@ -1357,14 +1547,20 @@
     refreshLastPlayerClose();
     refreshLastN64Crash();
     refreshLastMainCrash();
+    refreshLastDcCrash();
     refreshPs1AudioDiag();
     refreshN64ScreenReport();
     refreshN64AudioDiag();
     refreshN64MenuOutcome();
+    refreshDcScreenReport();
+    refreshDcAudioDiag();
+    refreshDcMenuOutcome();
     refreshMainMenuOutcome();
     refreshPadKeyService();
     refreshPadKeyPlayer();
+    refreshPadKeyDcPlayer();
     refreshExitTrace();
+    updateDcBiosStatus();
     showScreen('reports');
     announce('Reports.');
     var controls = tvFormControls($('tvReportsScreen'));
@@ -1916,7 +2112,8 @@
     segaGG: 'Sega_-_Game_Gear',
     atari2600: 'Atari_-_2600',
     nds: 'Nintendo_-_Nintendo_DS',
-    n64: 'Nintendo_-_Nintendo_64'
+    n64: 'Nintendo_-_Nintendo_64',
+    dreamcast: 'Sega_-_Dreamcast'
   };
   var coverRequested = {};
   var coverFailed = {};
@@ -2202,6 +2399,11 @@
   // filed as a Genesis game.
   function folderFileLooksLikeBios(name) {
     var n = (name || '').toLowerCase();
+    // v2.1.36: the Dreamcast BIOS files are named by their
+    // job, not by the word bios — dc_boot.bin and dc_flash.bin
+    // are BIOS files and must never be filed as games (the
+    // native scan guards the same two names).
+    if (n === 'dc_boot.bin' || n === 'dc_flash.bin') return true;
     return n.indexOf('bios') !== -1 || /scph[-_]?\d/.test(n);
   }
 
@@ -2218,6 +2420,7 @@
       case 'a26': return 'atari2600';
       case 'cue': case 'chd': case 'pbp': case 'iso': case 'img': return 'psx';
       case 'z64': case 'n64': case 'v64': return 'n64';
+      case 'gdi': case 'cdi': return 'dreamcast';
       default: return null;
     }
   }
@@ -2282,6 +2485,50 @@
       ? 'PlayStation BIOS: ' + name
       : 'PlayStation BIOS: not set — a built-in substitute is used.';
   }
+
+  // Dreamcast BIOS (v2.1.36): the button opens the same
+  // single-file picker as the PlayStation one; the app copies
+  // the picked file into the system folder's dc subfolder
+  // under the name Flycast expects (a pick whose name says
+  // flash becomes dc_flash.bin, any other pick dc_boot.bin).
+  // The status line under the folder buttons always says
+  // what is added and what is still missing, as copyable
+  // text, read back from the files themselves.
+  function pickDcBiosFile() {
+    if (!window.LynxosRetro || !window.LynxosRetro.pickDcBiosFile) {
+      announce('Picking a BIOS file is not available in this version.');
+      return;
+    }
+    announce('Pick your Dreamcast BIOS file — dc_boot.bin first, then dc_flash.bin.');
+    try {
+      window.LynxosRetro.pickDcBiosFile();
+    } catch (e) {
+      announce('The file picker could not be opened.');
+    }
+  }
+
+  function updateDcBiosStatus() {
+    var el = $('dcBiosStatus');
+    if (!el) return;
+    var text = '';
+    try {
+      if (window.LynxosRetro && window.LynxosRetro.dcBiosStatus) {
+        text = window.LynxosRetro.dcBiosStatus() || '';
+      }
+    } catch (e) {}
+    if (text) el.textContent = text;
+  }
+
+  // Called by the app when the Dreamcast BIOS picker closes.
+  window.__dcBiosPickResult = function (ok) {
+    if (!ok) {
+      announce('No BIOS file was picked.');
+      return;
+    }
+    updateDcBiosStatus();
+    var el = $('dcBiosStatus');
+    announce(el && el.textContent ? el.textContent : 'Dreamcast BIOS file saved.');
+  };
 
   // Called by the app when the BIOS picker closes.
   window.__biosPickResult = function (ok, name) {
@@ -2603,6 +2850,7 @@
     clearLastPlayerClose();
     clearLastN64Crash();
     clearLastMainCrash();
+    clearLastDcCrash();
     // PlayStation and the 2D systems run on the native player (real
     // ARM code, not the browser): export the game file to the app
     // and hand it over. Nintendo DS stays on the web player below.
@@ -2696,6 +2944,45 @@
         // read right away — the polite one alone was missed), then
         // back to the library instead of sitting on the blank
         // player screen.
+        var text = 'Could not start ' + game.title + '. ' + (err && err.message ? err.message : '');
+        $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
+        announce(text);
+        announceUrgent(text);
+        try { if (window.LynxosRetro && window.LynxosRetro.nativeCancel) window.LynxosRetro.nativeCancel(); } catch (e) {}
+        showScreen('library');
+      });
+      return;
+    }
+    // Dreamcast runs on its own native player (the Flycast
+    // core with its own graphics bridge): the same shape as
+    // the Nintendo 64 branch above — folder games play in
+    // place, a finished export starts from its saved copy,
+    // and anything else goes through the export.
+    if (game.system === 'dreamcast') {
+      showScreen('player');
+      setPlayingBridge(true);
+      $('nowPlaying').textContent = 'Loading ' + game.title + '…';
+      announce('Loading ' + game.title + ' on the native player.');
+      if (game.source === 'folder' &&
+          window.LynxosRetro && window.LynxosRetro.playFolderGame) {
+        playFolderGameDirect(game);
+        return;
+      }
+      try {
+        if (window.LynxosRetro && window.LynxosRetro.nativeCachedMainFile &&
+            window.LynxosRetro.nativeLaunchCached) {
+          var cachedDc = window.LynxosRetro.nativeCachedMainFile(game.title, game.system);
+          if (cachedDc) {
+            announce('Starting ' + game.title + ' from the saved copy.');
+            var launchedDc = window.LynxosRetro.nativeLaunchCached(game.title, game.system, '');
+            if (launchedDc === 'ok') return;
+          }
+        }
+      } catch (e) {}
+      startNativeGame(game).then(function () {
+        // The native player Activity is now in front.
+      }).catch(function (err) {
+        setPlayingBridge(false);
         var text = 'Could not start ' + game.title + '. ' + (err && err.message ? err.message : '');
         $('nowPlaying').textContent = 'Could not start ' + game.title + '.';
         announce(text);
@@ -3492,6 +3779,34 @@
     }).join('\n');
   }
 
+  // The track file names of a .gdi sheet, in order. A .gdi
+  // line is: track number, start sector, type, sector size,
+  // the track file name in quotes, offset.
+  function gdiReferencedFiles(gdiText) {
+    var out = [];
+    gdiText.split(/\r\n|\n|\r/).forEach(function (line) {
+      var m = /^\s*\d+\s+\d+\s+\d+\s+\d+\s+"([^"]+)"/.exec(line);
+      if (m) out.push(m[1]);
+    });
+    return out;
+  }
+
+  // A .gdi names its track files by the names in the archive,
+  // which may carry folders; the bridge writes every file
+  // flat into one folder, so flatten the track lines to plain
+  // basenames, with the same case fix as the .cue rewrite:
+  // refToEntry maps each lowercased referenced basename to
+  // the actual entry's basename.
+  function rewriteGdiToBasenames(gdiText, refToEntry) {
+    return gdiText.split(/\r\n|\n|\r/).map(function (line) {
+      var m = /^(\s*\d+\s+\d+\s+\d+\s+\d+\s+")([^"]+)(".*)$/.exec(line);
+      if (!m) return line;
+      var key = baseNameOf(m[2]).toLowerCase();
+      var actual = (refToEntry && refToEntry[key]) || baseNameOf(m[2]);
+      return m[1] + actual + m[3];
+    }).join('\n');
+  }
+
   // Pick the files a native core can play out of an unpacked
   // archive. catalog is extractArchive's catalog: { name: { size,
   // bytes } }, where bytes is present only for files the caller
@@ -3503,6 +3818,39 @@
   // file still has to be sent (a rewritten .cue), and null when it
   // was already streamed during extraction.
   function pickNativeFiles(system, catalog) {
+    if (system === 'dreamcast') {
+      // A .gdi sheet with its track files (the Dreamcast
+      // mirror of the .cue branch below), else a single-file
+      // image: .cdi, or a .chd the library filed as Dreamcast.
+      var gdis = filesWithExt(catalog, ['gdi']);
+      for (var gi = 0; gi < gdis.length; gi++) {
+        var gdiName = gdis[gi];
+        if (!catalog[gdiName].bytes) continue;
+        var gdiText = bytesToLatin1(catalog[gdiName].bytes);
+        var gRefs = gdiReferencedFiles(gdiText);
+        var gSupport = [];
+        var gRefToEntry = {};
+        gRefs.forEach(function (ref) {
+          var want = baseNameOf(ref).toLowerCase();
+          Object.keys(catalog).forEach(function (name) {
+            if (baseNameOf(name).toLowerCase() === want && gSupport.indexOf(name) < 0) {
+              gSupport.push(name);
+              if (!gRefToEntry[want]) gRefToEntry[want] = baseNameOf(name);
+            }
+          });
+        });
+        if (gSupport.length > 0) {
+          return {
+            main: gdiName,
+            mainBytes: latin1ToBytes(rewriteGdiToBasenames(gdiText, gRefToEntry)),
+            support: gSupport
+          };
+        }
+      }
+      var singleDc = firstFileWithExt(catalog, ['cdi', 'chd']);
+      if (singleDc) return { main: singleDc, mainBytes: null, support: [] };
+      return null;
+    }
     if (system === 'psx') {
       var cues = filesWithExt(catalog, ['cue']);
       for (var i = 0; i < cues.length; i++) {
@@ -3712,7 +4060,7 @@
       // The .cue is held, not streamed: it must be rewritten to the
       // real entry basenames (v1.4.13 case fix) once every entry
       // name is known, and it is the play file, so it goes last.
-      if (extOf(name) === 'cue') return 'hold';
+      if (extOf(name) === 'cue' || extOf(name) === 'gdi') return 'hold';
       return sendOne(name, bytes);
     }).then(function (catalog) {
       var picked = pickNativeFiles(game.system, catalog);
@@ -4005,15 +4353,21 @@
     refreshLastPlayerClose();
     refreshLastN64Crash();
     refreshLastMainCrash();
+    refreshLastDcCrash();
     refreshPs1AudioDiag();
     refreshN64ScreenReport();
     refreshN64AudioDiag();
     refreshN64MenuOutcome();
+    refreshDcScreenReport();
+    refreshDcAudioDiag();
+    refreshDcMenuOutcome();
     refreshMainMenuOutcome();
     refreshPadKeyService();
     refreshPadKeyPlayer();
+    refreshPadKeyDcPlayer();
     refreshExitTrace();
     updateBiosStatus();
+    updateDcBiosStatus();
 
     $('tvReportsBackBtn').addEventListener('click', function () { closeTvReports(); });
     $('consoleMenuBtn').addEventListener('click', openConsoleMenu);
@@ -4021,13 +4375,18 @@
     $('dismissLastCloseBtn').addEventListener('click', clearLastPlayerClose);
     $('dismissLastCrashBtn').addEventListener('click', clearLastN64Crash);
     $('dismissLastMainCrashBtn').addEventListener('click', clearLastMainCrash);
+    $('dismissLastDcCrashBtn').addEventListener('click', clearLastDcCrash);
     $('dismissPs1DiagBtn').addEventListener('click', clearPs1AudioDiag);
     $('dismissN64ScreenBtn').addEventListener('click', clearN64ScreenReport);
     $('dismissN64AudioDiagBtn').addEventListener('click', clearN64AudioDiag);
     $('dismissN64MenuOutcomeBtn').addEventListener('click', clearN64MenuOutcome);
+    $('dismissDcScreenBtn').addEventListener('click', clearDcScreenReport);
+    $('dismissDcAudioDiagBtn').addEventListener('click', clearDcAudioDiag);
+    $('dismissDcMenuOutcomeBtn').addEventListener('click', clearDcMenuOutcome);
     $('dismissMainMenuOutcomeBtn').addEventListener('click', clearMainMenuOutcome);
     $('dismissPadKeyServiceBtn').addEventListener('click', clearPadKeyService);
     $('dismissPadKeyPlayerBtn').addEventListener('click', clearPadKeyPlayer);
+    $('dismissPadKeyDcPlayerBtn').addEventListener('click', clearPadKeyDcPlayer);
     $('dismissExitTraceBtn').addEventListener('click', clearExitTrace);
     $('addGameBtn').addEventListener('click', goAddGame);
     $('addCancelBtn').addEventListener('click', function () { showScreen('library'); });
@@ -4038,6 +4397,7 @@
     $('romsFolderBtn').addEventListener('click', pickRomsFolder);
     $('rescanFolderBtn').addEventListener('click', function () { scanRomsFolder(true); });
     $('psBiosBtn').addEventListener('click', pickBiosFile);
+    $('dcBiosBtn').addEventListener('click', pickDcBiosFile);
     $('backBtn').addEventListener('click', function () { location.reload(); });
 
     updateRomsFolderNote('');
