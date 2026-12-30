@@ -6,15 +6,15 @@ on:
       version_name:
         description: 'Version name (e.g. 1.0.0)'
         required: false
-        default: '2.1.36'
+        default: '2.1.37'
       version_code:
         description: 'Version code (whole number, bump every build)'
         required: false
-        default: '98'
+        default: '99'
       release_notes:
         description: 'Release notes'
         required: false
-        default: 'Dreamcast joins the library: the Flycast core on phone, tablet and TV, with its own player, touch pad and gamepad mapping, the Start+Select menu with save states, and a Dreamcast BIOS setting beside the PlayStation one.'
+        default: 'Scanner fix: Dreamcast games that come with a cue sheet now file under Dreamcast instead of PlayStation, as one game.'
 
 jobs:
   build:
@@ -2370,7 +2370,21 @@ jobs:
                              across the tree the same way. A game
                              whose disc file was found in a
                              different folder gets a note saying
-                             so. */
+                             so.
+                             v2.1.37: three fixes. The sheet's
+                             TRACK/INDEX layout is read in the same
+                             pass: a data track (not the first)
+                             starting at sector 45000 is a GD-ROM's
+                             high-density area, so the set files as
+                             Dreamcast, not PlayStation. A disc
+                             file already claimed by an earlier
+                             sheet is never claimed again, so two
+                             copies of one sheet file one game, not
+                             two. And pass 2 protects a sheet's
+                             track files by name shape whether or
+                             not the sheet claimed them, so drifted
+                             track names no longer file as lone
+                             PlayStation CD images. */
                           java.util.Map<String, List<String[]>> byName = new java.util.HashMap<>();
                           for (String[] d : docs) {
                               if (DocumentsContract.Document.MIME_TYPE_DIR.equals(d[2])) continue;
@@ -2400,7 +2414,56 @@ jobs:
                              sits — pass 2 must never file one of
                              them as a Genesis game either. */
                           Set<String> cueNamed = new HashSet<>();
+                          /* v2.1.37: the disc-file names that
+                             belong to some .cue set by NAME SHAPE
+                             — every .bin/.img/.iso in the tree
+                             whose sanitised name starts with a
+                             sheet's own stem. That is exactly the
+                             candidate set the stem fallback below
+                             would claim for a sheet, computed here
+                             for EVERY sheet whether or not its
+                             fallback runs. Pass 2 never files one
+                             of these as a game of its own: the
+                             fallback is all-or-nothing (it runs
+                             only when a sheet claimed nothing by
+                             name), so a sheet that claimed one
+                             file by name but whose track names
+                             drifted from its FILE lines left those
+                             tracks with no protection at all, and
+                             they filed as lone PlayStation CD
+                             images beside the sheet's own game —
+                             Justin's Sonic Adventure tracks,
+                             Dec 30, 2026. */
+                          Set<String> cueTrackNames = new HashSet<>();
+                          for (String[] cd : docs) {
+                              if (!"cue".equals(extOfName(cd[1]))) continue;
+                              String cstem = safeFileName(titleOfName(cd[1])).toLowerCase(Locale.US);
+                              if (cstem.isEmpty()) continue;
+                              for (String[] fd : docs) {
+                                  String fext = extOfName(fd[1]);
+                                  if (!"bin".equals(fext) && !"img".equals(fext) && !"iso".equals(fext)) continue;
+                                  String fkey = safeFileName(fd[1]).toLowerCase(Locale.US);
+                                  if (fkey.startsWith(cstem)) cueTrackNames.add(fkey);
+                              }
+                          }
                           Pattern fileLine = Pattern.compile("(?i)^\\s*FILE\\s+(?:\"([^\"]+)\"|(\\S+))");
+                          /* v2.1.37: the Dreamcast fingerprint
+                             patterns — TRACK and INDEX lines, read
+                             in the same pass over the sheet as the
+                             FILE lines. A GD-ROM's high-density
+                             area starts at sector 45000, so a cue
+                             sheet for a Dreamcast game puts a DATA
+                             track's INDEX 01 at MSF 10:00:00
+                             (45000 frames exactly). PlayStation
+                             and Sega CD discs carry a single data
+                             track at 00:00:00 plus audio tracks,
+                             so requiring a non-audio track, not
+                             the sheet's first track, at exactly
+                             45000 frames keeps every realistic
+                             PlayStation layout on the PlayStation
+                             side. */
+                          Pattern trackLine = Pattern.compile("(?i)^\\s*TRACK\\s+(\\d+)\\s+(\\S+)");
+                          Pattern indexLine = Pattern.compile("(?i)^\\s*INDEX\\s+01\\s+(\\d+):(\\d+):(\\d+)");
                           for (String[] d : docs) {
                               if (!"cue".equals(extOfName(d[1]))) continue;
                               cueFolders.add(d[4]);
@@ -2409,8 +2472,35 @@ jobs:
                               /* The names this sheet asks for,
                                  sanitised, in sheet order. */
                               List<String> wants = new ArrayList<>();
+                              /* v2.1.37: set when the sheet's
+                                 layout is the Dreamcast fingerprint
+                                 (see the patterns above). */
+                              boolean dcLayout = false;
                               if (!cueText.isEmpty()) {
+                                  int trackNo = 0;
+                                  String trackType = null;
                                   for (String line : cueText.split("\\r\\n|\\n|\\r")) {
+                                      Matcher tm = trackLine.matcher(line);
+                                      if (tm.find()) {
+                                          trackNo++;
+                                          trackType = tm.group(2).toUpperCase(Locale.US);
+                                          continue;
+                                      }
+                                      Matcher im = indexLine.matcher(line);
+                                      if (im.find() && trackType != null &&
+                                              im.group(1).length() <= 4 &&
+                                              im.group(2).length() <= 2 &&
+                                              im.group(3).length() <= 2) {
+                                          long frames = ((Long.parseLong(im.group(1)) * 60L) +
+                                              Long.parseLong(im.group(2))) * 75L + Long.parseLong(im.group(3));
+                                          if (frames == 45000L && trackNo >= 2 &&
+                                                  (trackType.startsWith("MODE1/") ||
+                                                   trackType.startsWith("MODE2/") ||
+                                                   trackType.startsWith("CDI/"))) {
+                                              dcLayout = true;
+                                          }
+                                          continue;
+                                      }
                                       Matcher m = fileLine.matcher(line);
                                       if (!m.find()) continue;
                                       String named = m.group(1) != null ? m.group(1) : m.group(2);
@@ -2430,6 +2520,12 @@ jobs:
                                  claim wins. */
                               Set<String> supportNames = new HashSet<>();
                               boolean crossFolder = false;
+                              /* v2.1.37: a FILE line named a file
+                                 an earlier sheet already claimed —
+                                 this sheet is a second copy of a
+                                 set the scan has already filed, not
+                                 a game of its own. */
+                              boolean anyNamedClaimed = false;
                               /* Exact names first: the sheet's
                                  own folder wins, then anywhere
                                  else in the tree. */
@@ -2441,6 +2537,20 @@ jobs:
                                       if (cand[4].equals(d[4])) { hit = cand; break; }
                                   }
                                   if (hit == null) hit = bucket.get(0);
+                                  /* v2.1.37: never claim a disc
+                                     file twice. The .gdi pass has
+                                     always skipped a claimed hit;
+                                     this pass never did, so two
+                                     copies of one sheet in the tree
+                                     (Justin's set sits in more
+                                     than one subfolder) each filed
+                                     their own game record for the
+                                     same set — two library cards,
+                                     one title. */
+                                  if (claimed.contains(hit[0])) {
+                                      anyNamedClaimed = true;
+                                      continue;
+                                  }
                                   JSONObject s = new JSONObject();
                                   s.put("name", hit[1]);
                                   /* v2.1.5: the disc file's size
@@ -2456,13 +2566,22 @@ jobs:
                                   claimed.add(hit[0]);
                                   if (!hit[4].equals(d[4])) crossFolder = true;
                               }
-                              if (support.length() == 0) {
+                              if (support.length() == 0 && !anyNamedClaimed) {
                                   /* Fallback (v2.1.7, widened in
                                      v2.1.8): claim unclaimed disc
                                      files whose names start with
                                      the sheet's own stem — the
                                      sheet's own folder first, then
-                                     the whole tree. */
+                                     the whole tree.
+                                     v2.1.37: the fallback no longer
+                                     runs for a sheet that named a
+                                     file an earlier sheet already
+                                     claimed. Such a sheet is a
+                                     second copy of an already-filed
+                                     set; letting it fallback-claim
+                                     the set's remaining files under
+                                     its own stem would file the same
+                                     set a second time. */
                                   String stem = safeFileName(titleOfName(d[1])).toLowerCase(Locale.US);
                                   if (!stem.isEmpty()) {
                                       for (int scope = 0; scope < 2 && support.length() == 0; scope++) {
@@ -2490,7 +2609,16 @@ jobs:
                                   }
                               }
                               if (support.length() == 0) {
-                                  notes.put(titleOfName(d[1]) + ": the disc file named in its sheet could not be found in the folder.");
+                                  /* v2.1.37: when every file this
+                                     sheet names was already claimed
+                                     by an earlier sheet, the set is
+                                     in the library once already —
+                                     no second record, and no
+                                     "could not be found" note for a
+                                     game that is sitting there. */
+                                  if (!anyNamedClaimed) {
+                                      notes.put(titleOfName(d[1]) + ": the disc file named in its sheet could not be found in the folder.");
+                                  }
                                   continue;
                               }
                               if (crossFolder) {
@@ -2500,6 +2628,19 @@ jobs:
                               g.put("title", titleOfName(d[1]));
                               g.put("name", d[1]);
                               g.put("ext", "cue");
+                              /* v2.1.37: a sheet whose layout is
+                                 the Dreamcast fingerprint names its
+                                 system here, and the page prefers
+                                 the scan's word over its extension
+                                 table (the same arrangement as the
+                                 .chd GD-ROM sniff). No fingerprint
+                                 means no system key, and the page
+                                 files the set as PlayStation
+                                 exactly as it always has. */
+                              if (dcLayout) {
+                                  g.put("system", "dreamcast");
+                                  notes.put(titleOfName(d[1]) + ": filed under Dreamcast because its sheet shows the Dreamcast disc layout (a data track at the high-density mark).");
+                              }
                               g.put("size", Long.parseLong(d[3]));
                               g.put("docUri", cueUri.toString());
                               g.put("support", support);
@@ -2608,6 +2749,33 @@ jobs:
                               String ext = extOfName(d[1]);
                               if (!isFolderGameExt(ext)) continue;
                               if (claimed.contains(d[0])) continue;
+                              /* v2.1.37: a .gdi is a sheet, never
+                                 a single-file game — the same rule
+                                 .cue has always had by absence from
+                                 isFolderGameExt. The .gdi pass
+                                 claims a sheet's TRACK files, never
+                                 the sheet itself, so without this
+                                 skip every folder .gdi set filed a
+                                 second time here as its own game:
+                                 two Dreamcast cards for one game
+                                 (a v2.1.36 bug the regression
+                                 fixtures caught). A sheet whose
+                                 tracks could not be found now
+                                 leaves only its pass-1 note. */
+                              if ("gdi".equals(ext)) continue;
+                              /* v2.1.37: a disc file that belongs
+                                 to a .cue set by name shape (see
+                                 cueTrackNames above) is never a
+                                 game of its own, even when the
+                                 sheet itself did not claim it —
+                                 its names drifted from the sheet's
+                                 FILE lines, or the sheet claimed a
+                                 different file and its fallback
+                                 never ran. The set's one record is
+                                 the sheet's; the track is not a
+                                 second, wrong-system game. */
+                              if (("bin".equals(ext) || "img".equals(ext) || "iso".equals(ext)) &&
+                                  cueTrackNames.contains(safeFileName(d[1]).toLowerCase(Locale.US))) continue;
                               /* The Dreamcast BIOS files are
                                  never games (v2.1.36): dc_boot.bin
                                  and dc_flash.bin sitting in the
