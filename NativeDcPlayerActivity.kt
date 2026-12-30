@@ -121,7 +121,13 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
         // drifts from the nominal rate, so the queue repeatedly
         // ran dry and the track crackled (static). 24 batches is
         // ~400 ms of cushion, matched to the track buffer below.
-        private const val AUDIO_QUEUE_MAX_BATCHES = 24
+        // v2.1.39: deepened again for Flycast — 48 batches
+        // (~800 ms at this core's ~735-frame batches). Flycast
+        // hands over its AICA audio in less even bursts than the
+        // N64 cores, and its streamed speech (below) can stall
+        // production for a disc read; the extra cushion is what
+        // absorbs those gaps without a dropout.
+        private const val AUDIO_QUEUE_MAX_BATCHES = 48
         // TV audio output rate (v2.1.21): on a TV the track is
         // built at this standard rate and the core's batches are
         // resampled up to it (see startAudio / resampleBatch).
@@ -896,6 +902,14 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
                 diagWindowStartNanos = System.nanoTime()
                 audioRateCheckUntilNanos = diagWindowStartNanos + 5_000_000_000L
                 val frameNanos = (1_000_000_000.0 / fps).toLong()
+                // v2.1.39: the pacing deadline (see the sleep at
+                // the bottom of the loop). Carried across frames
+                // instead of re-anchored to each frame's start, so
+                // sleep overshoot shortens the next sleep instead
+                // of slipping the whole schedule — the drift that
+                // had the core producing audio a fraction slower
+                // than the track consumes it.
+                var frameDeadlineNanos = System.nanoTime() + frameNanos
                 // Per-phase timing (v1.4.13): total ns spent inside
                 // nativeRunFrame() vs in app-side work around it,
                 // per 1 s window. eglSwapBuffers lives inside
@@ -1014,14 +1028,36 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
                             }
                         }
                     }
-                    val spent = System.nanoTime() - t0
-                    val sleepNanos = frameNanos - spent
+                    // v2.1.39: sleep until the carried deadline,
+                    // not for (budget − this frame's work). The old
+                    // form re-anchored every frame, so each sleep's
+                    // overshoot (Android sleep granularity, scheduler
+                    // delay) permanently slipped the schedule and
+                    // the loop ran a fraction slow forever: the core
+                    // produced audio slower than the track's fixed
+                    // rate, the buffer cushion drained over the
+                    // first minute or so, and from then on the track
+                    // starved in a steady rhythm — heard worst in
+                    // streamed speech, which turns unintelligible
+                    // with tiny gaps. The deadline advances by
+                    // exactly one budget per frame, so production
+                    // locks to the core's nominal rate.
+                    val sleepNanos = frameDeadlineNanos - System.nanoTime()
                     if (sleepNanos > 0) {
                         try {
                             Thread.sleep(sleepNanos / 1_000_000, (sleepNanos % 1_000_000).toInt())
                         } catch (e: InterruptedException) {
                             break
                         }
+                    }
+                    frameDeadlineNanos += frameNanos
+                    // A long stall (menu open, surface lost, a
+                    // genuinely slow stretch) can leave the deadline
+                    // far in the past; resync it to now rather than
+                    // bursting unpaced catch-up frames.
+                    val afterPaceNanos = System.nanoTime()
+                    if (frameDeadlineNanos < afterPaceNanos - frameNanos * 4) {
+                        frameDeadlineNanos = afterPaceNanos + frameNanos
                     }
                     // Rest = app-side work after nativeRunFrame()
                     // returned, excluding the pacing sleep (any
@@ -1135,6 +1171,19 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
     private fun applyCoreOptions() {
         nativeSetOption("reicast_threaded_rendering", "disabled")
         nativeSetOption("reicast_internal_resolution", "640x480")
+        // v2.1.39: GD-ROM fast loading. The key is read from the
+        // pinned Flycast binary itself ("GD-ROM Fast Loading
+        // (inaccurate)"); the core default is disabled, which
+        // emulates a real drive's transfer timing. Character
+        // speech in games like Sonic Adventure is ADX audio
+        // streamed off the disc image while the scene plays, and
+        // with realistic drive timing plus phone-storage read
+        // latency the stream ran dry and the voices chopped up
+        // while the picture stayed smooth. Enabled, the core
+        // completes disc reads as fast as the phone delivers the
+        // data, so the stream buffer stays ahead of playback.
+        // Load screens also get faster; nothing else changes.
+        nativeSetOption("reicast_gdrom_fast_loading", "enabled")
     }
 
     private fun startAudio(sampleRate: Int) {
@@ -1194,7 +1243,14 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
                 // from nominal), and 200 ms ran dry often enough to
                 // crackle as static. 400 ms floor now, matched by
                 // the deeper queue above.
-                .setBufferSizeInBytes(Math.max(minBuf * 8, outRate * 8 / 5))
+                // v2.1.39: the floor doubles to 800 ms for Flycast
+                // (outRate * 16 / 5 bytes of 16-bit stereo = 800 ms
+                // of samples). On Justin's phone the game video ran
+                // smooth while streamed character speech chopped —
+                // the track side of the cushion is doubled alongside
+                // the queue so a production gap has ~1.6 s of total
+                // headroom to cross before it can be heard.
+                .setBufferSizeInBytes(Math.max(minBuf * 8, outRate * 16 / 5))
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             currentAudioRate = sampleRate
@@ -1204,7 +1260,11 @@ class NativeDcPlayerActivity : Activity(), SurfaceHolder.Callback {
             // underruns on the very first sound. The write returns
             // at once (the buffer is empty), so this does not
             // stall the UI thread.
-            val silence = ShortArray(outRate / 5 * 2)
+            // v2.1.39: prefill rises to ~400 ms with the deeper
+            // buffer above (outRate * 4 / 5 shorts = 400 ms of
+            // stereo frames), so the spin-up cushion scales with
+            // the track it fills.
+            val silence = ShortArray(outRate * 4 / 5)
             audioTrack?.write(silence, 0, silence.size, AudioTrack.WRITE_BLOCKING)
             audioTrack?.play()
             startAudioDrain()
